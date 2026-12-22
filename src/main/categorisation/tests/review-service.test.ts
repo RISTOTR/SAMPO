@@ -94,6 +94,113 @@ describe('consolidated classification review', () => {
       reasonCode: 'known_brand'
     })
   }
+  it('accepts exact repeats across pages and batches while preserving other accounts and descriptions', () => {
+    const [seed] = add(['SYNTHETIC REPEAT'])
+    confirm(seed!.id)
+    const rows = add(Array.from({ length: 105 }, () => 'synthetic repeat'))
+    const [extra, different] = add(['  SYNTHETIC   REPEAT ', 'SYNTHETIC REPEAT OTHER'])
+    const otherAccount = new AccountRepository(db.connection).create({
+      name: 'Other synthetic',
+      kind: 'current'
+    }).id
+    const [other] = add(['SYNTHETIC REPEAT'], otherAccount)
+    const preview = review.previewMatching({ transactionId: rows[0]!.id })
+    expect(preview.count).toBe(106)
+    expect(
+      review.acceptMatching({
+        transactionId: preview.transactionId,
+        fingerprint: preview.fingerprint
+      })
+    ).toBe(106)
+    const repository = new TransactionClassificationRepository(db.connection)
+    for (const row of [...rows, extra!])
+      expect(repository.findByTransactionId(row.id)).toMatchObject({
+        merchantId,
+        categoryId,
+        classificationStatus: 'confirmed'
+      })
+    expect(repository.findByTransactionId(other!.id)?.classificationStatus).not.toBe('confirmed')
+    expect(repository.findByTransactionId(different!.id)?.classificationStatus).not.toBe(
+      'confirmed'
+    )
+  })
+
+  it('keeps currency, type and direction separate and preserves a confirmed merchant during category acceptance', () => {
+    const [seed, a, b, foreign, refund, transfer] = add(
+      Array.from({ length: 6 }, () => 'SYNTHETIC CONTEXT')
+    )
+    confirm(seed!.id)
+    classifier.saveManual({ transactionId: a!.id, merchantId })
+    classifier.saveManual({ transactionId: b!.id, merchantId })
+    db.connection
+      .prepare('UPDATE transactions SET currency = ? WHERE id = ?')
+      .run('USD', foreign!.id)
+    db.connection
+      .prepare('UPDATE transactions SET amount_cents = ? WHERE id = ?')
+      .run(1000, refund!.id)
+    db.connection
+      .prepare('UPDATE transactions SET transaction_type = ? WHERE id = ?')
+      .run('transfer', transfer!.id)
+    const preview = review.previewMatching({ transactionId: a!.id })
+    expect(preview.count).toBe(2)
+    expect(review.acceptMatching({ transactionId: a!.id, fingerprint: preview.fingerprint })).toBe(
+      2
+    )
+    const repo = new TransactionClassificationRepository(db.connection)
+    expect(repo.findByTransactionId(a!.id)).toMatchObject({
+      merchantId,
+      categoryId,
+      merchantSource: 'manual'
+    })
+    expect(repo.findByTransactionId(b!.id)).toMatchObject({
+      merchantId,
+      categoryId,
+      merchantSource: 'manual'
+    })
+    for (const row of [foreign!, refund!, transfer!])
+      expect(repo.findByTransactionId(row.id)?.classificationStatus).not.toBe('confirmed')
+  })
+
+  it('rejects a stale matching preview atomically when group membership changes', () => {
+    const [seed, a, b] = add(['SYNTHETIC REPEAT', 'SYNTHETIC REPEAT', 'SYNTHETIC REPEAT'])
+    confirm(seed!.id)
+    const preview = review.previewMatching({ transactionId: a!.id })
+    review.reject({ transactionId: b!.id })
+    expect(() =>
+      review.acceptMatching({ transactionId: a!.id, fingerprint: preview.fingerprint })
+    ).toThrow('changed')
+    expect(
+      new TransactionClassificationRepository(db.connection).findByTransactionId(a!.id)
+        ?.classificationStatus
+    ).not.toBe('confirmed')
+    expect(review.previewMatching({ transactionId: a!.id }).count).toBe(1)
+  })
+
+  it('excludes low-confidence and differing AI proposals and uses the previewed AI provenance throughout', () => {
+    const [a, b, low, different] = add(Array.from({ length: 4 }, () => 'SYNTHETIC AI REPEAT'))
+    const first = stale(a!.id)
+    const second = stale(b!.id)
+    stale(low!.id, 500)
+    const differentSuggestion = stale(different!.id)
+    db.connection
+      .prepare('UPDATE ai_classification_suggestions SET suggested_merchant_name = ? WHERE id = ?')
+      .run('Another synthetic merchant', differentSuggestion.id)
+    const preview = review.previewMatching({ transactionId: a!.id })
+    expect(preview.count).toBe(2)
+    expect(review.acceptMatching({ transactionId: a!.id, fingerprint: preview.fingerprint })).toBe(
+      2
+    )
+    const repository = new TransactionClassificationRepository(db.connection)
+    expect(repository.findByTransactionId(a!.id)?.merchantSource).toBe('ai')
+    expect(repository.findByTransactionId(b!.id)?.merchantSource).toBe('ai')
+    expect(repository.findByTransactionId(low!.id)?.classificationStatus).not.toBe('confirmed')
+    expect(repository.findByTransactionId(different!.id)?.classificationStatus).not.toBe(
+      'confirmed'
+    )
+    expect(new AiSuggestionRepository(db.connection).findById(first.id).status).toBe('accepted')
+    expect(new AiSuggestionRepository(db.connection).findById(second.id).status).toBe('accepted')
+  })
+
   it('lists detections and unclassified rows, excludes confirmed, accepts selected and survives restart', () => {
     const [a, b, c] = add(['SYNTHETIC MARKET', 'SYNTHETIC MARKET', 'UNKNOWN SHOP'])
     confirm(a!.id)

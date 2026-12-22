@@ -1,6 +1,12 @@
+import { createHash } from 'node:crypto'
+import { normaliseMatchText } from './normalisation'
 import type { Database } from 'better-sqlite3'
 import {
   reviewAcceptInputDtoSchema,
+  reviewMatchingInputDtoSchema,
+  reviewAcceptMatchingInputDtoSchema,
+  reviewMatchingPreviewDtoSchema,
+  type ReviewMatchingPreviewDto,
   reviewListInputDtoSchema,
   reviewPageDtoSchema,
   reviewRejectInputDtoSchema,
@@ -72,58 +78,145 @@ export class ReviewService {
   accept(input: unknown): number {
     const parsed = reviewAcceptInputDtoSchema.parse(input)
     return this.database.transaction(() => {
-      let count = 0
-      for (const id of new Set(parsed.transactionIds)) {
-        const { item, proposal, existing, suggestion, complete } = this.resolve(id)
-        if (complete) continue
-        if (parsed.transactionIds.length > 1 && !item.canBulkAccept) continue
-        const merchant = parsed.acceptMerchant && item.canAcceptMerchant
-        const category = parsed.acceptCategory && item.canAcceptCategory
-        if (!merchant && !category) continue
-        const confirmed = existing?.classificationStatus === 'confirmed' ? existing : undefined
-        const merchantId = merchant
-          ? (proposal.merchantId ?? this.findOrCreateMerchant(item.merchantName!))
-          : confirmed?.merchantId
-        const categoryId = category
-          ? (proposal.categoryId ?? suggestion?.suggestedCategoryId)
-          : confirmed?.categoryId
-        if (category) this.categories.assertAssignable(categoryId)
-        this.classifications.save({
-          transactionId: id,
-          merchantId,
-          categoryId,
-          merchantSource: merchant
-            ? item.merchantSource.startsWith('AI')
-              ? 'ai'
-              : 'manual'
-            : confirmed?.merchantSource,
-          categorySource: category
-            ? item.categorySource.startsWith('AI')
-              ? 'ai'
-              : 'manual'
-            : confirmed?.categorySource,
-          usageType: proposal.usageType,
-          costBehaviour: proposal.costBehaviour,
-          necessity: proposal.necessity,
-          classificationSource: 'manual',
-          classificationStatus: 'confirmed'
-        })
-        if (
-          suggestion &&
-          ((merchant && item.merchantSource.startsWith('AI')) ||
-            (category && item.categorySource.startsWith('AI'))) &&
-          (!suggestion.suggestedCategoryId || suggestion.suggestedCategoryId === categoryId) &&
-          (!suggestion.suggestedMerchantName ||
-            (merchantId &&
-              this.merchants.findById(merchantId).name.toLowerCase() ===
-                suggestion.suggestedMerchantName.toLowerCase()))
-        ) {
-          this.suggestions.mark(suggestion.id, 'accepted')
-        }
-        count++
-      }
-      return count
+      return this.acceptResolved(
+        [...new Set(parsed.transactionIds)].map((id) => this.resolve(id)),
+        parsed.acceptMerchant,
+        parsed.acceptCategory,
+        parsed.transactionIds.length > 1
+      )
     })()
+  }
+
+  private acceptResolved(
+    resolved: ReturnType<ReviewService['resolve']>[],
+    acceptMerchant: boolean,
+    acceptCategory: boolean,
+    bulk: boolean
+  ): number {
+    let count = 0
+    for (const { item, proposal, existing, suggestion, complete } of resolved) {
+      const id = item.transactionId
+      if (complete) continue
+      if (bulk && !item.canBulkAccept) continue
+      const merchant = acceptMerchant && item.canAcceptMerchant
+      const category = acceptCategory && item.canAcceptCategory
+      if (!merchant && !category) continue
+      const confirmed = existing?.classificationStatus === 'confirmed' ? existing : undefined
+      const merchantId = merchant
+        ? (proposal.merchantId ?? this.findOrCreateMerchant(item.merchantName!))
+        : confirmed?.merchantId
+      const categoryId = category
+        ? (proposal.categoryId ?? suggestion?.suggestedCategoryId)
+        : confirmed?.categoryId
+      if (category) this.categories.assertAssignable(categoryId)
+      this.classifications.save({
+        transactionId: id,
+        merchantId,
+        categoryId,
+        merchantSource: merchant
+          ? item.merchantSource.startsWith('AI')
+            ? 'ai'
+            : 'manual'
+          : confirmed?.merchantSource,
+        categorySource: category
+          ? item.categorySource.startsWith('AI')
+            ? 'ai'
+            : 'manual'
+          : confirmed?.categorySource,
+        usageType: proposal.usageType,
+        costBehaviour: proposal.costBehaviour,
+        necessity: proposal.necessity,
+        classificationSource: 'manual',
+        classificationStatus: 'confirmed'
+      })
+      if (
+        suggestion &&
+        ((merchant && item.merchantSource.startsWith('AI')) ||
+          (category && item.categorySource.startsWith('AI'))) &&
+        (!suggestion.suggestedCategoryId || suggestion.suggestedCategoryId === categoryId) &&
+        (!suggestion.suggestedMerchantName ||
+          (merchantId &&
+            this.merchants.findById(merchantId).name.toLowerCase() ===
+              suggestion.suggestedMerchantName.toLowerCase()))
+      ) {
+        this.suggestions.mark(suggestion.id, 'accepted')
+      }
+      count++
+    }
+    return count
+  }
+
+  previewMatching(input: unknown): ReviewMatchingPreviewDto {
+    const { transactionId } = reviewMatchingInputDtoSchema.parse(input)
+    return this.matching(transactionId).preview
+  }
+
+  acceptMatching(input: unknown): number {
+    const parsed = reviewAcceptMatchingInputDtoSchema.parse(input)
+    return this.database.transaction(() => {
+      const { preview, resolved } = this.matching(parsed.transactionId)
+      if (preview.fingerprint !== parsed.fingerprint)
+        throw new Error('Matching suggestions changed. Preview the group again before accepting.')
+      return this.acceptResolved(resolved, true, true, true)
+    })()
+  }
+
+  private matching(transactionId: string): {
+    preview: ReviewMatchingPreviewDto
+    resolved: ReturnType<ReviewService['resolve']>[]
+  } {
+    const anchor = this.transactions.findById(transactionId)
+    const seed = this.resolve(transactionId)
+    // Compare canonical IDs and every field that acceptance writes, not category labels alone.
+    const signature = (row: ReturnType<ReviewService['resolve']>): string =>
+      JSON.stringify({
+        merchant: row.proposal.merchantId ?? row.item.merchantName,
+        category: row.proposal.categoryId ?? row.suggestion?.suggestedCategoryId,
+        merchantSource: row.item.merchantSource,
+        categorySource: row.item.categorySource,
+        acceptMerchant: row.item.canAcceptMerchant,
+        acceptCategory: row.item.canAcceptCategory,
+        usageType: row.proposal.usageType,
+        costBehaviour: row.proposal.costBehaviour,
+        necessity: row.proposal.necessity
+      })
+    const key = signature(seed)
+    const resolved = this.transactions
+      .listCommittedForAccount(anchor.accountId)
+      .filter(
+        (row) =>
+          row.transactionType === anchor.transactionType &&
+          row.currency === anchor.currency &&
+          Math.sign(row.amountCents) === Math.sign(anchor.amountCents) &&
+          normaliseMatchText(row.originalDescription) ===
+            normaliseMatchText(anchor.originalDescription)
+      )
+      .map((row) => this.resolve(row.id))
+      .filter((row) => !row.complete && row.item.canBulkAccept && signature(row) === key)
+      .sort((a, b) => a.item.transactionId.localeCompare(b.item.transactionId))
+    const fingerprint = createHash('sha256')
+      .update(
+        JSON.stringify({
+          transactionId,
+          key,
+          rows: resolved.map((row) => ({
+            id: row.item.transactionId,
+            existing: row.existing,
+            proposal: row.proposal,
+            suggestion: row.suggestion
+          }))
+        })
+      )
+      .digest('hex')
+    return {
+      resolved,
+      preview: reviewMatchingPreviewDtoSchema.parse({
+        transactionId,
+        count: resolved.length,
+        fingerprint,
+        item: seed.item
+      })
+    }
   }
 
   reject(input: unknown): void {

@@ -1032,3 +1032,16 @@ export const tapioExportInputSchema = z.object({
   transactionIds: z.array(uuidDtoSchema).min(1).max(500)
 })
 export type TapioExportResult = { exportedCount: number; skippedCount: number; cancelled: boolean }
+
+export const reviewMatchingInputDtoSchema = z.object({ transactionId: uuidDtoSchema })
+export const reviewMatchingPreviewDtoSchema = z.object({
+  transactionId: uuidDtoSchema,
+  count: z.number().int().min(0),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  item: reviewItemDtoSchema
+})
+export const reviewAcceptMatchingInputDtoSchema = reviewMatchingInputDtoSchema.extend({
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/)
+})
+export type ReviewMatchingPreviewDto = z.infer<typeof reviewMatchingPreviewDtoSchema>
+export type ReviewAcceptMatchingInputDto = z.infer<typeof reviewAcceptMatchingInputDtoSchema>

@@ -97,6 +97,12 @@ export function registerApplicationIpcHandlers(
   handle(IPC_CHANNELS.merchantAliasesDeactivate, isTrustedSender, (id) =>
     workflow.deactivateMerchantAlias(z.string().uuid().parse(id))
   )
+  handle(IPC_CHANNELS.reviewPreviewMatching, isTrustedSender, (input) =>
+    workflow.previewMatchingReviewSuggestions(input)
+  )
+  handle(IPC_CHANNELS.reviewAcceptMatching, isTrustedSender, (input) =>
+    workflow.acceptMatchingReviewSuggestions(input)
+  )
   handle(IPC_CHANNELS.reviewList, isTrustedSender, (input) => workflow.listReviewSuggestions(input))
   handle(IPC_CHANNELS.reviewAccept, isTrustedSender, (input) =>
     workflow.acceptReviewSuggestions(input)

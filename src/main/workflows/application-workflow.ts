@@ -61,6 +61,7 @@ import {
   type AiConnectionTestDto,
   type AiSettingsDto,
   type ReviewPageDto,
+  type ReviewMatchingPreviewDto,
   type AiSuggestionDto,
   type AiSuggestionReviewDto,
   type BulkClassificationResultDto,
@@ -707,6 +708,12 @@ export class ApplicationWorkflow {
     )
   }
 
+  previewMatchingReviewSuggestions(input: unknown): ReviewMatchingPreviewDto {
+    return new ReviewService(this.database).previewMatching(input)
+  }
+  acceptMatchingReviewSuggestions(input: unknown): number {
+    return new ReviewService(this.database).acceptMatching(input)
+  }
   listReviewSuggestions(input: unknown): ReviewPageDto {
     return new ReviewService(this.database).list(input)
   }

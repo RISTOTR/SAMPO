@@ -32,6 +32,8 @@ export const IPC_CHANNELS = {
   merchantAliasesCreate: 'sampo:merchant-aliases:create',
   merchantAliasesUpdate: 'sampo:merchant-aliases:update',
   merchantAliasesDeactivate: 'sampo:merchant-aliases:deactivate',
+  reviewPreviewMatching: 'sampo:review:preview-matching',
+  reviewAcceptMatching: 'sampo:review:accept-matching',
   reviewList: 'sampo:review:list',
   reviewAccept: 'sampo:review:accept',
   reviewReject: 'sampo:review:reject',

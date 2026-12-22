@@ -2,7 +2,12 @@ import type { Mock } from 'vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRenderer, isProxy, nextTick } from 'vue'
 import ReviewSuggestions from '../components/ReviewSuggestions.vue'
-import type { ReviewItemDto, ReviewPageDto, ReviewAcceptInputDto } from '../../../shared/dtos'
+import type {
+  ReviewItemDto,
+  ReviewPageDto,
+  ReviewAcceptInputDto,
+  ReviewMatchingPreviewDto
+} from '../../../shared/dtos'
 
 const renderer = createRenderer<object, object>({
   patchProp: () => {},
@@ -32,6 +37,9 @@ const item: ReviewItemDto = {
   conflict: false
 }
 type State = {
+  matching: ReviewMatchingPreviewDto | null
+  previewMatching: (row: ReviewItemDto) => Promise<void>
+  acceptMatching: () => Promise<void>
   page: ReviewPageDto
   selected: string[]
   error: string | null
@@ -58,6 +66,42 @@ function mount(api: object): { state: State; changed: Mock } {
   return { state, changed }
 }
 describe('Review Suggestions synchronization', () => {
+  it('previews the complete group before accepting and refreshes after confirmation', async () => {
+    const preview = {
+      transactionId: item.transactionId,
+      count: 125,
+      fingerprint: 'a'.repeat(64),
+      item
+    }
+    const acceptMatching = vi.fn(async () => ({ ok: true, data: 125 }))
+    const { state, changed } = mount({
+      list: async () => ({ ok: true, data: { items: [], total: 0 } }),
+      previewMatching: async () => ({ ok: true, data: preview }),
+      acceptMatching
+    })
+    await state.previewMatching(item)
+    expect(state.matching?.count).toBe(125)
+    expect(acceptMatching).not.toHaveBeenCalled()
+    await state.acceptMatching()
+    expect(acceptMatching).toHaveBeenCalledWith({
+      transactionId: item.transactionId,
+      fingerprint: preview.fingerprint
+    })
+    expect(state.matching).toBeNull()
+    expect(changed).toHaveBeenCalledOnce()
+  })
+  it('clears a matching preview when the queue refreshes', async () => {
+    const { state } = mount({
+      list: async () => ({ ok: true, data: { items: [item], total: 1 } }),
+      previewMatching: async () => ({
+        ok: true,
+        data: { transactionId: item.transactionId, count: 1, fingerprint: 'a'.repeat(64), item }
+      })
+    })
+    await state.previewMatching(item)
+    await state.load()
+    expect(state.matching).toBeNull()
+  })
   it('sends plain selected IDs, refreshes the count, and notifies Transactions after acceptance', async () => {
     let remaining = [item]
     const accept = vi.fn(async (input: ReviewAcceptInputDto) => {

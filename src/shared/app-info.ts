@@ -1,5 +1,11 @@
 import type { TapioExportResult } from './dtos'
-import type { ReviewListInputDto, ReviewPageDto, ReviewAcceptInputDto } from './dtos'
+import type {
+  ReviewListInputDto,
+  ReviewPageDto,
+  ReviewAcceptInputDto,
+  ReviewMatchingPreviewDto,
+  ReviewAcceptMatchingInputDto
+} from './dtos'
 import type {
   AccountSummaryDto,
   AcceptAiSuggestionInputDto,
@@ -131,6 +137,10 @@ export type SampoApi = {
     deactivate: (id: string) => Promise<ApiResult<MerchantAliasDto>>
   }
   review: {
+    previewMatching: (input: {
+      transactionId: string
+    }) => Promise<ApiResult<ReviewMatchingPreviewDto>>
+    acceptMatching: (input: ReviewAcceptMatchingInputDto) => Promise<ApiResult<number>>
     list: (input: ReviewListInputDto) => Promise<ApiResult<ReviewPageDto>>
     accept: (input: ReviewAcceptInputDto) => Promise<ApiResult<number>>
     reject: (input: { transactionId: string }) => Promise<ApiResult<void>>

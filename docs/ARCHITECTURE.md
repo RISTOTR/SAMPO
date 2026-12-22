@@ -277,3 +277,9 @@ paginated list and AI/review suggestions. “Use transaction description” ther
 works for off-page review items and after list refreshes, including transactions
 with no suggestion. Failed fetches do not open an empty editor; obsolete responses
 are ignored after switching or closing the editor.
+
+### Accept matching review suggestions
+
+Review Suggestions offers an explicit “Accept matching…” preview and confirmation. It spans all committed imports and dates in the anchor account, independently of visible filters/pagination. Matching uses the normalized exact description (case/whitespace only), currency, transaction type and amount direction. Candidates must have identical proposed merchant/category identities, sources, actionable fields and classification attributes. Conflicts, fully confirmed rows and AI suggestions below the bulk confidence threshold are excluded. It does not approve whole merchant categories or create a broad rule.
+
+The narrow `review.previewMatching` / `review.acceptMatching` IPC APIs validate inputs with Zod. A SHA-256 snapshot fingerprint is rechecked inside the acceptance transaction; changed proposals or membership require a fresh preview. All proposals are resolved before any writes so learning from the first acceptance cannot change later decisions mid-group. Confirmed fields remain authoritative, and the complete group is saved atomically. Preview and acceptance are local and do not call AI providers. Regression tests use synthetic imports and temporary databases.

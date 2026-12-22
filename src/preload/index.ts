@@ -70,6 +70,8 @@ const sampo: SampoApi = {
     deactivate: (id) => ipcRenderer.invoke(IPC_CHANNELS.merchantAliasesDeactivate, id)
   },
   review: {
+    previewMatching: (input) => ipcRenderer.invoke(IPC_CHANNELS.reviewPreviewMatching, input),
+    acceptMatching: (input) => ipcRenderer.invoke(IPC_CHANNELS.reviewAcceptMatching, input),
     list: (input) => ipcRenderer.invoke(IPC_CHANNELS.reviewList, input),
     accept: (input) => ipcRenderer.invoke(IPC_CHANNELS.reviewAccept, input),
     reject: (input) => ipcRenderer.invoke(IPC_CHANNELS.reviewReject, input)

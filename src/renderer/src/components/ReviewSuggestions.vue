@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { ReviewItemDto, ReviewListInputDto, ReviewPageDto } from '../../../shared/dtos'
+import type {
+  ReviewItemDto,
+  ReviewListInputDto,
+  ReviewPageDto,
+  ReviewMatchingPreviewDto
+} from '../../../shared/dtos'
 import { unwrapResult, errorMessage } from '../stores/api-result'
 import { formatCents, formatDate } from '../formatters'
 
@@ -12,9 +17,11 @@ const offset = ref(0)
 const selected = ref<string[]>([])
 const busy = ref(false)
 const error = ref<string | null>(null)
+const matching = ref<ReviewMatchingPreviewDto | null>(null)
 let loadId = 0
 const selectable = computed(() => page.value.items.filter((item) => item.canBulkAccept))
 async function load(): Promise<void> {
+  matching.value = null
   const current = ++loadId
   try {
     const next = unwrapResult(
@@ -67,6 +74,36 @@ async function accept(ids: string[], acceptMerchant = true, acceptCategory = tru
         acceptCategory
       })
     )
+  })
+}
+async function previewMatching(item: ReviewItemDto): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  error.value = null
+  matching.value = null
+  const current = loadId
+  try {
+    const preview = unwrapResult(
+      await window.sampo.review.previewMatching({ transactionId: item.transactionId })
+    )
+    if (current === loadId) matching.value = preview
+  } catch (caught) {
+    error.value = errorMessage(caught)
+  } finally {
+    busy.value = false
+  }
+}
+async function acceptMatching(): Promise<void> {
+  const preview = matching.value
+  if (!preview || !preview.count) return
+  await mutate(async () => {
+    unwrapResult(
+      await window.sampo.review.acceptMatching({
+        transactionId: preview.transactionId,
+        fingerprint: preview.fingerprint
+      })
+    )
+    matching.value = null
   })
 }
 async function reject(item: ReviewItemDto): Promise<void> {
@@ -187,6 +224,47 @@ defineExpose({ load })
                 >
               </td>
               <td>
+                <div
+                  v-if="matching && matching.transactionId === item.transactionId"
+                  class="panel"
+                  role="region"
+                  aria-label="Accept matching suggestions preview"
+                  aria-live="polite"
+                >
+                  <h4>Accept {{ matching.count }} matching suggestions?</h4>
+                  <p>{{ matching.item.description }}</p>
+                  <p>
+                    <template v-if="matching.item.canAcceptMerchant"
+                      >Merchant: {{ matching.item.merchantName }}.
+                    </template>
+                    <template v-if="matching.item.canAcceptCategory"
+                      >Category: {{ matching.item.categoryPath?.join(' / ') }}.</template
+                    >
+                  </p>
+                  <p>
+                    Includes all dates and import batches in this account, even outside the current
+                    filters. Matches must have the same description, currency, transaction type and
+                    direction, and proposed classification. Confirmed fields are preserved.
+                    Conflicts and lower-confidence AI suggestions are excluded.
+                  </p>
+                  <div class="button-row">
+                    <button
+                      type="button"
+                      :disabled="busy || !matching.count"
+                      @click="acceptMatching"
+                    >
+                      Accept all {{ matching.count }} matching
+                    </button>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      :disabled="busy"
+                      @click="matching = null"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
                 <p v-if="item.conflict">Conflict — manual review required</p>
                 <div class="button-row">
                   <button
@@ -212,6 +290,14 @@ defineExpose({ load })
                     @click="accept([item.transactionId], false, true)"
                   >
                     Accept category
+                  </button>
+                  <button
+                    v-if="item.canBulkAccept"
+                    type="button"
+                    :disabled="busy"
+                    @click="previewMatching(item)"
+                  >
+                    Accept matching…
                   </button>
                   <button type="button" :disabled="busy" @click="emit('edit', item.transactionId)">
                     Edit
