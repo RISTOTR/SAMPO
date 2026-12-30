@@ -18,8 +18,10 @@ main-process responsibility model:
   plain message or a set of typed tool calls. Nothing else is model-visible.
 - `ollama.ts` — local Ollama adapter for `qwen4:35b-a3b`. `verifyRoute()` is
   fail-closed: it requires a reachable loopback endpoint, the approved model to be
-  served, the `tools` capability and a local gguf format. There is no cloud
-  fallback. Reasoning traces are never stored or replayed.
+  served locally (never via `remote_host`/`remote_model`), local weight metadata
+  (`gguf` or `safetensors`, the latter covering the MLX runner on Apple Silicon),
+  non-empty `model_info`, and the `tools` capability. There is no cloud fallback.
+  Reasoning traces are never stored or replayed.
 - `tools.ts` — typed deterministic financial tools (`AssistantToolRegistry`).
   Every tool validates its arguments with a strict Zod schema and returns either
   structured data or a structured error. All amounts are signed integer cents taken
@@ -113,7 +115,7 @@ if it does not, run `npm run rebuild:native:node` first.
 
 ## Evaluation
 
-Hermetic tests (`src/main/tests/assistant.test.ts`, 24 tests) cover:
+Hermetic tests (`src/main/tests/assistant.test.ts`, 28 tests) cover:
 
 - deterministic tool totals against hand-computed fixture expectations;
 - period comparison by category and merchant with exact differences;
@@ -124,13 +126,29 @@ Hermetic tests (`src/main/tests/assistant.test.ts`, 24 tests) cover:
 - citation validation, unknown tools, invalid arguments;
 - one-shot provider-error retry, persistent provider failure;
 - round-budget exhaustion, plain-text nudging and contract gaps;
-- follow-up context and repeated-failing-call detection.
+- follow-up context and repeated-failing-call detection;
+- provider route verification: local `safetensors`/MLX and local `gguf` models
+  are accepted, while remote model metadata (`remote_host`/`remote_model`),
+  unsupported formats and missing local model metadata are rejected.
 
 The live evaluation (`live-evaluation.ts`) runs nine synthetic conversations
 against local Ollama and checks actual answer correctness, evidence and outcome
-quality — not merely successful execution. It was not executed in the development
-sandbox because loopback networking is unavailable there; run
-`npm run assistant:evaluate` on the owner machine to record results.
+quality — not merely successful execution. The most recent `npm run
+assistant:evaluate` run on the owner machine (synthetic fixtures, local
+`qwen4:35b-a3b` MLX model) passed 5 of 10 prompts:
+
+- passed: subscriptions (ANSWERED), merchant lookup behind a payment
+  intermediary (PARTIAL), refunds (ANSWERED), own-account transfers (ANSWERED),
+  missing period (PARTIAL);
+- failed: December spending, category comparison, both follow-up context
+  conversations and the ambiguous comparison question.
+
+Observed failure modes: the session round budget was exhausted before the model
+issued a finish contract, so total and category amounts were reported without
+complete evidence, and one ambiguous question was answered directly instead of
+being clarified. These point to session tuning (round budget, finish-contract
+guidance and clarification policy) rather than calculation or verification
+defects.
 
 ## Limitations and boundaries
 

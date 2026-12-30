@@ -8,11 +8,23 @@ import type { AgentModel, ModelMessage, ModelToolSpec, ModelTurn } from './model
 export const defaultOllamaEndpoint = 'http://127.0.0.1:11434'
 export const assistantModelName = 'qwen4:35b-a3b'
 
-type OllamaTag = { name?: string }
+// Local weight formats accepted on this machine: gguf for the classic local
+// runner and safetensors for the MLX runner on Apple Silicon. Remote models
+// are rejected regardless of format.
+const localModelFormats = ['gguf', 'safetensors'] as const
+
+type OllamaTag = {
+  name?: string
+  remote_host?: string | null
+  remote_model?: string | null
+}
 
 type OllamaShowResponse = {
   capabilities?: string[]
-  details?: { format?: string }
+  details?: { format?: string; runner?: string }
+  model_info?: Record<string, unknown>
+  remote_host?: string | null
+  remote_model?: string | null
 }
 
 type OllamaChatResponse = {
@@ -25,12 +37,19 @@ type OllamaChatResponse = {
   }
 }
 
+export type OllamaTransport = (
+  method: 'GET' | 'POST',
+  path: string,
+  body: unknown
+) => Promise<unknown>
+
 export type OllamaAssistantModelOptions = {
   endpoint?: string
   model?: string
   think?: boolean
   numCtx?: number
   requestTimeoutMs?: number
+  transport?: OllamaTransport
 }
 
 export class OllamaAssistantModel implements AgentModel {
@@ -41,6 +60,7 @@ export class OllamaAssistantModel implements AgentModel {
   private readonly think: boolean
   private readonly numCtx: number
   private readonly requestTimeoutMs: number
+  private readonly transport?: OllamaTransport
 
   constructor(options: OllamaAssistantModelOptions = {}) {
     this.endpoint = (options.endpoint ?? defaultOllamaEndpoint).replace(/\/+$/, '')
@@ -48,6 +68,7 @@ export class OllamaAssistantModel implements AgentModel {
     this.think = options.think ?? true
     this.numCtx = options.numCtx ?? 8192
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120000
+    this.transport = options.transport
   }
 
   async verifyRoute(): Promise<void> {
@@ -57,12 +78,17 @@ export class OllamaAssistantModel implements AgentModel {
     } catch (error) {
       throw new LocalProviderUnavailableError('Ollama is not reachable at ' + this.endpoint, error)
     }
-    const served = (tags.models ?? []).some(
+    const entry = (tags.models ?? []).find(
       (tag) => tag.name === this.modelName || tag.name === this.modelName + ':latest'
     )
-    if (!served) {
+    if (!entry) {
       throw new AssistantModelNotVerifiedError(
         'Ollama does not serve the approved model ' + this.modelName
+      )
+    }
+    if (entry.remote_host || entry.remote_model) {
+      throw new AssistantModelNotVerifiedError(
+        'The approved model is served remotely and cannot be used for local inference'
       )
     }
     let show: OllamaShowResponse
@@ -73,15 +99,27 @@ export class OllamaAssistantModel implements AgentModel {
     } catch (error) {
       throw new LocalProviderUnavailableError('Ollama could not report model details', error)
     }
+    if (show.remote_host || show.remote_model) {
+      throw new AssistantModelNotVerifiedError(
+        'The approved model is served remotely and cannot be used for local inference'
+      )
+    }
+    const format = show.details?.format ?? ''
+    if (!localModelFormats.includes(format as (typeof localModelFormats)[number])) {
+      throw new AssistantModelNotVerifiedError(
+        'The served model is not a local gguf or safetensors model'
+      )
+    }
+    if (!show.model_info || Object.keys(show.model_info).length === 0) {
+      throw new AssistantModelNotVerifiedError(
+        'The served model does not report local model metadata'
+      )
+    }
     const capabilities = show.capabilities ?? []
     if (!capabilities.includes('tools')) {
       throw new AssistantModelNotVerifiedError(
         'The served model does not report the tools capability'
       )
-    }
-    const format = show.details?.format ?? ''
-    if (!format.includes('gguf')) {
-      throw new AssistantModelNotVerifiedError('The served model is not a local gguf model')
     }
   }
 
@@ -120,6 +158,9 @@ export class OllamaAssistantModel implements AgentModel {
   }
 
   private async requestJson(method: 'GET' | 'POST', path: string, body: unknown): Promise<unknown> {
+    if (this.transport) {
+      return this.transport(method, path, body)
+    }
     let response: Response
     try {
       response = await fetch(this.endpoint + path, {

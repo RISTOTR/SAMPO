@@ -6,6 +6,8 @@ import type { AssistantFixture } from '../assistant/fixture'
 import { assistantFixtureExpectations, createAssistantFixture } from '../assistant/fixture'
 import { AssistantToolRegistry, type AssistantToolResult } from '../assistant/tools'
 import { AssistantSession } from '../assistant/session'
+import { OllamaAssistantModel } from '../assistant/ollama'
+import { AssistantModelNotVerifiedError } from '../assistant/errors'
 import { MerchantAliasRepository } from '../storage/categorisation'
 import type { AgentModel, AssistantToolCall, ModelMessage, ModelTurn } from '../assistant/model'
 
@@ -469,5 +471,88 @@ describe('assistant session', () => {
       (message) => message.role === 'tool' && message.content.includes('REPEATED_FAILED_CALL')
     )
     expect(flagged).toBeDefined()
+  })
+})
+
+describe('local provider verification', () => {
+  function transportFor(tags: unknown, show: unknown) {
+    return async (_method: string, path: string): Promise<unknown> => {
+      if (path === '/api/tags') return tags
+      if (path === '/api/show') return show
+      throw new Error('unexpected path: ' + path)
+    }
+  }
+
+  const mlxTags = {
+    models: [
+      {
+        name: 'qwen4:35b-a3b',
+        details: { format: 'safetensors', runner: 'mlx' },
+        remote_host: null,
+        remote_model: null
+      }
+    ]
+  }
+  const mlxShow = {
+    capabilities: ['completion', 'vision', 'tools', 'thinking'],
+    details: { format: 'safetensors', runner: 'mlx', family: 'qwen4_moe' },
+    model_info: { 'general.architecture': 'qwen4_moe' },
+    remote_host: null,
+    remote_model: null
+  }
+
+  it('accepts a local safetensors model served by the MLX runner', async () => {
+    const model = new OllamaAssistantModel({ transport: transportFor(mlxTags, mlxShow) })
+    await expect(model.verifyRoute()).resolves.toBeUndefined()
+  })
+
+  it('accepts a local gguf model', async () => {
+    const model = new OllamaAssistantModel({
+      transport: transportFor(
+        { models: [{ name: 'qwen4:35b-a3b', details: { format: 'gguf' } }] },
+        {
+          capabilities: ['completion', 'tools'],
+          details: { format: 'gguf' },
+          model_info: { 'general.architecture': 'qwen4' }
+        }
+      )
+    })
+    await expect(model.verifyRoute()).resolves.toBeUndefined()
+  })
+
+  it('rejects remote model metadata', async () => {
+    const remoteTag = new OllamaAssistantModel({
+      transport: transportFor(
+        { models: [{ name: 'qwen4:35b-a3b', remote_host: 'ollama.com' }] },
+        mlxShow
+      )
+    })
+    await expect(remoteTag.verifyRoute()).rejects.toThrow(AssistantModelNotVerifiedError)
+
+    const remoteShow = new OllamaAssistantModel({
+      transport: transportFor(
+        { models: [{ name: 'qwen4:35b-a3b' }] },
+        { ...mlxShow, remote_model: 'qwen4:35b-a3b-cloud' }
+      )
+    })
+    await expect(remoteShow.verifyRoute()).rejects.toThrow(AssistantModelNotVerifiedError)
+  })
+
+  it('rejects unsupported formats and missing local metadata', async () => {
+    const unsupported = new OllamaAssistantModel({
+      transport: transportFor(
+        { models: [{ name: 'qwen4:35b-a3b', details: { format: 'onnx' } }] },
+        { capabilities: ['tools'], details: { format: 'onnx' }, model_info: { a: 1 } }
+      )
+    })
+    await expect(unsupported.verifyRoute()).rejects.toThrow(AssistantModelNotVerifiedError)
+
+    const missingInfo = new OllamaAssistantModel({
+      transport: transportFor(
+        { models: [{ name: 'qwen4:35b-a3b', details: { format: 'safetensors' } }] },
+        { capabilities: ['tools'], details: { format: 'safetensors' } }
+      )
+    })
+    await expect(missingInfo.verifyRoute()).rejects.toThrow(AssistantModelNotVerifiedError)
   })
 })
