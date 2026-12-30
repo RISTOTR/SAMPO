@@ -28,8 +28,8 @@ export function parseLauncherArgs(args: string[]): LauncherOptions {
     } else if (arg === '--model') {
       options.model = args[index + 1]
       index += 1
-    } else if (arg === '--no-think') {
-      options.think = false
+    } else if (arg === '--think') {
+      options.think = true
     } else if (arg === '--help') {
       options.help = true
     } else {
@@ -43,13 +43,13 @@ export function launcherUsage(): string {
   return [
     'Ask Sampo development launcher',
     '',
-    'Usage: npm run ask:sampo [-- --db <path> --endpoint <url> --model <name> --no-think]',
+    'Usage: npm run ask:sampo [-- --db <path> --endpoint <url> --model <name> --think]',
     '',
     '  --db <path>      Synthetic fixture database path. The file is recreated from',
     '                   synthetic data; it is never the real Sampo database.',
     '  --endpoint <url> Ollama endpoint (default ' + defaultOllamaEndpoint + ').',
     '  --model <name>   Local model (default ' + assistantModelName + ').',
-    '  --no-think       Disable model thinking output.',
+    '  --think           Enable model thinking output (off by default).',
     '  --help           Show this help.',
     '',
     'Commands inside the launcher: /reset, /quit, /exit.'

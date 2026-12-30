@@ -224,6 +224,48 @@ describe('assistant tools', () => {
     const strict = registry.execute('query_transactions', { search: 'MART', unexpected: true })
     expect(strict.status === 'error' && strict.code).toBe('INVALID_TOOL_ARGUMENTS')
   })
+
+  it('flags empty results so the session can bound unproductive searching', () => {
+    const emptyYear = registry.execute('summarize_finances', {
+      period: { dateFrom: '2024-01-01', dateTo: '2024-12-31' }
+    })
+    expect(emptyYear.status).toBe('ok')
+    expect(emptyYear.status === 'ok' && emptyYear.empty).toBe(true)
+    const latest = registry.execute('summarize_finances', {})
+    expect(latest.status === 'ok' && latest.empty).toBe(false)
+    const noMatch = registry.execute('query_transactions', {
+      dateFrom: '2024-01-01',
+      dateTo: '2024-12-31'
+    })
+    expect(noMatch.status).toBe('ok')
+    expect(noMatch.status === 'ok' && noMatch.empty).toBe(true)
+  })
+
+  it('normalizes JSON-encoded and bare-string period references at the boundary', () => {
+    const encoded = registry.execute('summarize_finances', {
+      period: '{"dateFrom": "2026-12-01", "dateTo": "2026-12-31"}'
+    })
+    expect(encoded.status).toBe('ok')
+    expect(okData(encoded).spendingCents).toBe(assistantFixtureExpectations.decemberSpendingCents)
+
+    const barePreset = registry.execute('summarize_finances', { period: 'previous_month' })
+    expect(barePreset.status).toBe('ok')
+
+    const compared = registry.execute('compare_periods', {
+      periodA: '{"dateFrom": "2026-10-01", "dateTo": "2026-10-31"}',
+      periodB: '{"dateFrom": "2026-11-01", "dateTo": "2026-11-30"}',
+      groupBy: 'category'
+    })
+    expect(compared.status).toBe('ok')
+    const comparison = okData(compared)
+    const groups = comparison.groups as { label: string; differenceCents: number }[]
+    const groceries = groups.find((group) => group.label.includes('Groceries'))
+    expect(groceries?.differenceCents).toBe(assistantFixtureExpectations.groceryIncreaseCents)
+
+    const garbage = registry.execute('summarize_finances', { period: 'december-ish' })
+    expect(garbage.status).toBe('error')
+    expect(garbage.status === 'error' && garbage.code).toBe('INVALID_TOOL_ARGUMENTS')
+  })
 })
 
 describe('assistant session', () => {
@@ -453,7 +495,7 @@ describe('assistant session', () => {
     expect(secondTurnMessages.some((message) => message.content.includes('114.09'))).toBe(true)
   })
 
-  it('flags repeated failing tool calls and stops the retry loop', async () => {
+  it('refuses a tool after two consecutive failures in one turn', async () => {
     const model = new ScriptedModel([
       toolCalls(toolCall('get_transaction_detail', { transactionId: 'not-a-uuid' })),
       toolCalls(toolCall('get_transaction_detail', { transactionId: 'not-a-uuid' })),
@@ -467,10 +509,140 @@ describe('assistant session', () => {
     const answer = await session(model).ask('Show me that transaction.')
     expect(answer.outcome).toBe('PARTIAL')
     const finalMessages = model.recordedMessages[3]
-    const flagged = finalMessages.find(
-      (message) => message.role === 'tool' && message.content.includes('REPEATED_FAILED_CALL')
+    const refused = finalMessages.find(
+      (message) => message.role === 'tool' && message.content.includes('REPEATED_UNSUCCESSFUL_CALL')
     )
-    expect(flagged).toBeDefined()
+    expect(refused).toBeDefined()
+  })
+
+  it('resets the repeated-failure counters after a successful tool call', async () => {
+    const model = new ScriptedModel([
+      toolCalls(toolCall('get_transaction_detail', { transactionId: 'bad-one' })),
+      toolCalls(toolCall('get_transaction_detail', { transactionId: 'bad-two' })),
+      toolCalls(toolCall('summarize_finances', {})),
+      toolCalls(toolCall('get_transaction_detail', { transactionId: 'bad-three' })),
+      finishCall({
+        outcome: 'PARTIAL',
+        answer: 'I could not open that transaction.',
+        gaps: ['the transaction reference was invalid']
+      })
+    ])
+    const answer = await session(model).ask('Show me that transaction.')
+    expect(answer.outcome).toBe('PARTIAL')
+    const fourthTurn = model.recordedMessages[3]
+    expect(
+      fourthTurn.some(
+        (message) => message.role === 'tool' && message.content.includes('INVALID_TOOL_ARGUMENTS')
+      )
+    ).toBe(true)
+    expect(
+      fourthTurn.some((message) => message.content.includes('REPEATED_UNSUCCESSFUL_CALL'))
+    ).toBe(false)
+  })
+
+  it('ends the turn when the same successful tool call repeats without new information', async () => {
+    const model = new ScriptedModel([
+      toolCalls(toolCall('summarize_finances', {})),
+      toolCalls(toolCall('summarize_finances', {})),
+      toolCalls(toolCall('summarize_finances', {})),
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'You spent 114.09 EUR in December 2026.',
+        citations: [{ handle: 'T1' }]
+      })
+    ])
+    const answer = await session(model).ask('How much did I spend?')
+    expect(answer.outcome).toBe('PARTIAL')
+    expect(answer.finished).toBe(false)
+    expect(answer.gaps).toContain('repeated identical tool calls')
+    expect(answer.rounds).toBe(3)
+  })
+
+  it('gives corrective feedback when a provider response is retried', async () => {
+    const model = new ScriptedModel([
+      new Error('socket hang up'),
+      toolCalls(toolCall('summarize_finances', {})),
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'You spent 114.09 EUR in December 2026.',
+        citations: [{ handle: 'T1' }]
+      })
+    ])
+    const answer = await session(model).ask('How much did I spend?')
+    expect(answer.outcome).toBe('ANSWERED')
+    const retryMessages = model.recordedMessages[1]
+    expect(
+      retryMessages.some(
+        (message) => message.role === 'user' && message.content.includes('could not be used')
+      )
+    ).toBe(true)
+  })
+
+  it('states grounding, follow-up and clarification policy in the system prompt', async () => {
+    const model = new ScriptedModel([
+      finishCall({
+        outcome: 'CLARIFICATION',
+        answer: 'I need the periods to compare.',
+        clarificationQuestion: 'Which two periods would you like me to compare?'
+      })
+    ])
+    await session(model).ask('Compare my spending.')
+    const policy = model.recordedMessages[0][0].content
+    expect(policy).toContain('never in the latest period present in the data')
+    expect(policy).toContain('keeps the subject and period of the previous turn')
+    expect(policy).toContain('targeted clarifying question')
+    expect(policy).toContain('even if partial')
+    expect(policy).toContain('Never sum, subtract or average transaction amounts yourself')
+    expect(policy).toContain('treat a named month as its full ISO range')
+  })
+
+  it('nudges to finish after the default tool-call budget', async () => {
+    const periods = [
+      { preset: 'latest_month' },
+      { preset: 'previous_month' },
+      { preset: 'last_3_months' },
+      { preset: 'last_6_months' },
+      { preset: 'this_year' }
+    ]
+    const model = new ScriptedModel([
+      ...periods.map((period) => toolCalls(toolCall('summarize_finances', { period }))),
+      finishCall({
+        outcome: 'PARTIAL',
+        answer: 'Here is what I gathered before finishing.',
+        gaps: ['not every period was examined']
+      })
+    ])
+    const answer = await session(model).ask('Summarize my finances.')
+    expect(answer.outcome).toBe('PARTIAL')
+    const nudge = model.recordedMessages[5].find(
+      (message) =>
+        message.role === 'user' && message.content.includes('Finish now with finish_answer')
+    )
+    expect(nudge).toBeDefined()
+  })
+
+  it('nudges the model to report gaps after consecutive empty results', async () => {
+    const model = new ScriptedModel([
+      toolCalls(
+        toolCall('summarize_finances', {
+          period: { dateFrom: '2024-01-01', dateTo: '2024-06-30' }
+        })
+      ),
+      toolCalls(toolCall('query_transactions', { dateFrom: '2024-01-01', dateTo: '2024-12-31' })),
+      finishCall({
+        outcome: 'PARTIAL',
+        answer: 'There is no data for 2024.',
+        gaps: ['no transactions in 2024']
+      })
+    ])
+    const answer = await session(model).ask('How much did I spend on holidays in 2024?')
+    expect(answer.outcome).toBe('PARTIAL')
+    const finalTurn = model.recordedMessages[2]
+    expect(
+      finalTurn.some(
+        (message) => message.role === 'user' && message.content.includes('returned no data')
+      )
+    ).toBe(true)
   })
 })
 
@@ -554,5 +726,51 @@ describe('local provider verification', () => {
       )
     })
     await expect(missingInfo.verifyRoute()).rejects.toThrow(AssistantModelNotVerifiedError)
+  })
+})
+
+describe('local inference options', () => {
+  it('uses the proven local inference defaults in the chat request', async () => {
+    let chatBody: Record<string, unknown> | undefined
+    const model = new OllamaAssistantModel({
+      transport: async (_method, path, body) => {
+        if (path === '/api/chat') {
+          chatBody = body as Record<string, unknown>
+          return { message: { content: 'ok' } }
+        }
+        throw new Error('unexpected path: ' + path)
+      }
+    })
+    const turn = await model.generate([{ role: 'user', content: 'hello' }], [])
+    expect(turn.kind).toBe('message')
+    expect(chatBody).toMatchObject({
+      think: false,
+      keep_alive: '10m',
+      options: { temperature: 0, num_ctx: 32768, num_predict: 2048 }
+    })
+  })
+
+  it('allows explicitly enabling thinking and overriding inference options', async () => {
+    let chatBody: Record<string, unknown> | undefined
+    const model = new OllamaAssistantModel({
+      think: true,
+      numCtx: 16384,
+      temperature: 0.2,
+      numPredict: 1024,
+      keepAlive: '5m',
+      transport: async (_method, path, body) => {
+        if (path === '/api/chat') {
+          chatBody = body as Record<string, unknown>
+          return { message: { content: 'ok' } }
+        }
+        throw new Error('unexpected path: ' + path)
+      }
+    })
+    await model.generate([{ role: 'user', content: 'hello' }], [])
+    expect(chatBody).toMatchObject({
+      think: true,
+      keep_alive: '5m',
+      options: { temperature: 0.2, num_ctx: 16384, num_predict: 1024 }
+    })
   })
 })

@@ -21,15 +21,18 @@ main-process responsibility model:
   served locally (never via `remote_host`/`remote_model`), local weight metadata
   (`gguf` or `safetensors`, the latter covering the MLX runner on Apple Silicon),
   non-empty `model_info`, and the `tools` capability. There is no cloud fallback.
-  Reasoning traces are never stored or replayed.
+  Reasoning traces are never stored or replayed. Inference defaults follow the
+  proven local boundary: thinking off, temperature 0, a 32768-token context,
+  a 2048-token response cap and a warm model between turns.
 - `tools.ts` — typed deterministic financial tools (`AssistantToolRegistry`).
   Every tool validates its arguments with a strict Zod schema and returns either
   structured data or a structured error. All amounts are signed integer cents taken
   from existing Sampo services and calculations.
 - `session.ts` — bounded conversational orchestration (`AssistantSession`). It
   enforces the finish-tool contract, citation handles, bounded rounds, one
-  provider-error retry, one plain-text nudge, a repeated-failing-call detector and
-  multi-turn history trimming.
+  provider-error retry with corrective feedback, one plain-text nudge, per-tool
+  repeated-failure refusal, identical-call loop detection, empty-result and
+  finish-pressure nudges and multi-turn history trimming.
 - `periods.ts` — deterministic relative-date grounding. The session injects today's
   local date and the latest imported month; the model maps relative expressions to
   presets or exact ISO ranges and never invents dates.
@@ -80,6 +83,9 @@ Semantic rules preserved by the tools:
 - Pending transactions are excluded.
 - Own-account transfer detection is incomplete; tools state this limitation
   explicitly instead of hiding it.
+- Period references are normalized deterministically at the boundary: a bare
+  preset name or a JSON-encoded period object is accepted and validated into
+  the same canonical shape; malformed values are rejected.
 
 ## Session behavior
 
@@ -90,8 +96,18 @@ Semantic rules preserved by the tools:
 - Calculation inputs are validated independently of outputs: strict argument
   schemas, ordered date ranges, and category-total sanity assertions inside the
   deterministic comparison.
-- Repeated identical failing tool calls are flagged after three attempts with
-  `REPEATED_FAILED_CALL` feedback instead of being retried indefinitely.
+- After two consecutive unsuccessful calls to one tool in a turn, further calls
+  to that tool are refused with `REPEATED_UNSUCCESSFUL_CALL` corrective
+  feedback until a different tool succeeds; a successful call resets the
+  counters.
+- The same successful tool call repeating a third time ends the turn instead of
+  burning rounds.
+- Two consecutive empty results nudge the model to report the gap instead of
+  continuing to search for data that is not there.
+- The policy keeps follow-up questions grounded in the previous turn's subject
+  and period, requires one targeted clarifying question for a period-less
+  comparison that cannot be recovered from the conversation, and forbids the
+  model from summing, subtracting or averaging amounts itself.
 - History keeps prior questions and answers across turns, so follow-up questions
   such as "And in November 2026?" stay grounded.
 
@@ -105,7 +121,8 @@ npm run assistant:evaluate   # live evaluation suite against synthetic data
 
 Options: `--db <path>`, `--endpoint <url>` (default
 `http://127.0.0.1:11434`), `--model <name>` (default `qwen4:35b-a3b`),
-`--no-think`. Inside the REPL: `/reset`, `/quit`, `/exit`.
+`--think` (enable model thinking output; off by default). Inside the REPL:
+`/reset`, `/quit`, `/exit`.
 
 The launcher recreates a synthetic fixture database (default
 `$TMPDIR/sampo-assistant-fixture.sqlite3`), verifies the local model route, and
@@ -115,7 +132,7 @@ if it does not, run `npm run rebuild:native:node` first.
 
 ## Evaluation
 
-Hermetic tests (`src/main/tests/assistant.test.ts`, 28 tests) cover:
+Hermetic tests (`src/main/tests/assistant.test.ts`, 38 tests) cover:
 
 - deterministic tool totals against hand-computed fixture expectations;
 - period comparison by category and merchant with exact differences;
@@ -127,28 +144,32 @@ Hermetic tests (`src/main/tests/assistant.test.ts`, 28 tests) cover:
 - one-shot provider-error retry, persistent provider failure;
 - round-budget exhaustion, plain-text nudging and contract gaps;
 - follow-up context and repeated-failing-call detection;
+- per-tool repeated-failure refusal and counter reset, identical-call loop
+  detection, empty-result flagging and nudge, boundary normalization of period
+  references, proven inference defaults, corrective provider-error feedback and
+  the finish-pressure nudge;
 - provider route verification: local `safetensors`/MLX and local `gguf` models
   are accepted, while remote model metadata (`remote_host`/`remote_model`),
   unsupported formats and missing local model metadata are rejected.
 
 The live evaluation (`live-evaluation.ts`) runs nine synthetic conversations
-against local Ollama and checks actual answer correctness, evidence and outcome
-quality — not merely successful execution. The most recent `npm run
-assistant:evaluate` run on the owner machine (synthetic fixtures, local
-`qwen4:35b-a3b` MLX model) passed 5 of 10 prompts:
+(10 prompts) against local Ollama and checks actual answer correctness,
+evidence, outcome quality, latency and termination — not merely successful
+execution. Failed prompts print a per-turn tool trace to make root causes
+observable.
 
-- passed: subscriptions (ANSWERED), merchant lookup behind a payment
-  intermediary (PARTIAL), refunds (ANSWERED), own-account transfers (ANSWERED),
-  missing period (PARTIAL);
-- failed: December spending, category comparison, both follow-up context
-  conversations and the ambiguous comparison question.
-
-Observed failure modes: the session round budget was exhausted before the model
-issued a finish contract, so total and category amounts were reported without
-complete evidence, and one ambiguous question was answered directly instead of
-being clarified. These point to session tuning (round budget, finish-contract
-guidance and clarification policy) rather than calculation or verification
-defects.
+The first recorded run passed 5 of 10 prompts; failures traced to round-budget
+exhaustion, the model summing amounts itself and one ambiguous question not
+being clarified. After the conversational improvement round — Tapio-derived
+loop control and corrective feedback, boundary normalization of period
+references (local models sometimes JSON-encode nested objects), thinking
+disabled, a 32768-token context and tightened grounding, follow-up and
+clarification policy — the most recent run on the owner machine passed 10 of
+10 prompts: every amount exact, every conversation terminated within budget,
+the period-less comparison clarified in one round and the unavailable period
+reported promptly. Average latency was 4.3 seconds per prompt. The round
+budget stayed at six rounds; the evaluation did not demonstrate a need for
+more.
 
 ## Limitations and boundaries
 

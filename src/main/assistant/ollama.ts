@@ -48,6 +48,9 @@ export type OllamaAssistantModelOptions = {
   model?: string
   think?: boolean
   numCtx?: number
+  temperature?: number
+  numPredict?: number
+  keepAlive?: string
   requestTimeoutMs?: number
   transport?: OllamaTransport
 }
@@ -59,14 +62,23 @@ export class OllamaAssistantModel implements AgentModel {
   private readonly endpoint: string
   private readonly think: boolean
   private readonly numCtx: number
+  private readonly temperature: number
+  private readonly numPredict: number
+  private readonly keepAlive: string
   private readonly requestTimeoutMs: number
   private readonly transport?: OllamaTransport
 
   constructor(options: OllamaAssistantModelOptions = {}) {
     this.endpoint = (options.endpoint ?? defaultOllamaEndpoint).replace(/\/+$/, '')
     this.modelName = options.model ?? assistantModelName
-    this.think = options.think ?? true
-    this.numCtx = options.numCtx ?? 8192
+    // Defaults follow the proven local inference boundary: no thinking
+    // output, deterministic decoding, a context wide enough for tool
+    // results, a bounded response and a warm model between turns.
+    this.think = options.think ?? false
+    this.numCtx = options.numCtx ?? 32768
+    this.temperature = options.temperature ?? 0
+    this.numPredict = options.numPredict ?? 2048
+    this.keepAlive = options.keepAlive ?? '10m'
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120000
     this.transport = options.transport
   }
@@ -137,7 +149,12 @@ export class OllamaAssistantModel implements AgentModel {
       })),
       stream: false,
       think: this.think,
-      options: { num_ctx: this.numCtx }
+      keep_alive: this.keepAlive,
+      options: {
+        temperature: this.temperature,
+        num_ctx: this.numCtx,
+        num_predict: this.numPredict
+      }
     })) as OllamaChatResponse
     const message = response.message
     if (!message) {

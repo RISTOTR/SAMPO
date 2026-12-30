@@ -32,6 +32,16 @@ export type AssistantSessionOptions = {
   maxToolCallsBeforeNudge?: number
   maxHistoryMessages?: number
   maxResultCharacters?: number
+  trace?: (event: AssistantTraceEvent) => void
+}
+
+export type AssistantTraceEvent = {
+  kind: 'tool_call'
+  name: string
+  status: 'ok' | 'error'
+  code?: string
+  empty?: boolean
+  detail?: string
 }
 
 const finishToolName = 'finish_answer'
@@ -98,22 +108,29 @@ export class AssistantSession {
   private readonly maxToolCallsBeforeNudge: number
   private readonly maxHistoryMessages: number
   private readonly maxResultCharacters: number
+  private readonly trace?: (event: AssistantTraceEvent) => void
   private readonly history: ModelMessage[] = []
 
   constructor(options: AssistantSessionOptions) {
     this.model = options.model
     this.registry = options.registry
     this.maxRounds = options.maxRounds ?? 6
-    this.maxToolCallsBeforeNudge = options.maxToolCallsBeforeNudge ?? 10
+    this.maxToolCallsBeforeNudge = options.maxToolCallsBeforeNudge ?? 5
     this.maxHistoryMessages = options.maxHistoryMessages ?? 48
     this.maxResultCharacters = options.maxResultCharacters ?? 12000
+    this.trace = options.trace
     this.systemPolicy = [
       "You are Ask Sampo, a conversational assistant for the user's own personal finance records.",
       'All money figures must come from the deterministic financial tools; never compute, estimate or guess amounts yourself.',
       buildPeriodContext(options.periodContext),
       'Tool amounts are signed integer cents; convert them to euros for the user (for example -8550 cents is 85.50 EUR).',
+      'Totals, category breakdowns and period differences come only from summarize_finances and compare_periods. Never sum, subtract or average transaction amounts yourself, and treat a named month as its full ISO range, never a partial one.',
       'Refunds reduce spending. Own-account transfers and reconciled card settlements are excluded from spending and income. Own-account transfer detection is incomplete; say so when a transfer cannot be confirmed.',
-      'Choose the most reasonable interpretation and answer; ask for clarification only when the question is genuinely ambiguous.',
+      'Choose the most reasonable interpretation and answer. A comparison that names no periods and cannot reasonably recover them from the conversation needs one targeted clarifying question about the periods; if the intended periods can reasonably be recovered from previous turns, proceed without asking.',
+      'A follow-up question keeps the subject and period of the previous turn unless the user names a new one. After a clarifying turn the user reply continues the same investigation; the original question never needs repeating.',
+      'Ground every relative date expression in the current local calendar date above, never in the latest period present in the data. When the period asked about has no data, say the data is unavailable for that period and separately report alternative periods the evidence does cover.',
+      'Gather evidence efficiently: prefer a few well-chosen tool calls and finish as soon as you have enough evidence, even if partial, by citing what you have and naming the gaps.',
+      'When a tool result shows no data for the period asked about, do not keep searching that period; report that the period is unavailable and separately name alternative periods the evidence covers.',
       'Call financial tools as needed, then always conclude with the finish_answer tool.',
       'Cite tool results with their handles (T1, T2, ...). ANSWERED and ALTERNATIVES require at least one citation; PARTIAL requires at least one gap; CLARIFICATION requires clarificationQuestion.',
       'If a tool result is empty or unhelpful, retry at most once with a broader filter, then report what you have as PARTIAL.',
@@ -133,7 +150,10 @@ export class AssistantSession {
       { role: 'user', content: question }
     ]
     const issuedHandles = new Map<string, string>()
-    const failedCallCounts = new Map<string, number>()
+    const toolFailures = new Map<string, number>()
+    const seenCalls = new Map<string, number>()
+    let emptyStreak = 0
+    let nudgedEmpty = false
     let rounds = 0
     let toolCallCount = 0
     let nudged = false
@@ -149,6 +169,11 @@ export class AssistantSession {
         if (!providerErrorRetried) {
           providerErrorRetried = true
           rounds -= 1
+          messages.push({
+            role: 'user',
+            content:
+              'Your previous response could not be used. Respond again with a single tool call or finish_answer.'
+          })
           continue
         }
         return this.conclude(
@@ -217,28 +242,48 @@ export class AssistantSession {
           pressured = true
           messages.push({
             role: 'user',
-            content: 'You have made many tool calls. Conclude soon with finish_answer.'
+            content:
+              'You have gathered enough evidence for this question. Finish now with finish_answer, citing the handles you have and naming any remaining gaps.'
           })
         }
-        const callKey = call.name + ':' + JSON.stringify(call.arguments)
-        const failures = (failedCallCounts.get(callKey) ?? 0) + 1
-        failedCallCounts.set(callKey, failures)
+        const consecutiveFailures = toolFailures.get(call.name) ?? 0
+        if (consecutiveFailures >= 2) {
+          // Repeated unsuccessful calls to the same tool without new
+          // information are refused; the model may use another tool or
+          // finish with the evidence it has.
+          this.trace?.({
+            kind: 'tool_call',
+            name: call.name,
+            status: 'error',
+            code: 'REPEATED_UNSUCCESSFUL_CALL'
+          })
+          messages.push({
+            role: 'tool',
+            toolCallId: call.id,
+            toolName: call.name,
+            content: JSON.stringify({
+              status: 'error',
+              code: 'REPEATED_UNSUCCESSFUL_CALL',
+              message:
+                'This tool already failed twice this turn. Do not call it again without new information: use the earlier error details, try a different tool, or finish.'
+            })
+          })
+          continue
+        }
         const result = this.registry.execute(call.name, call.arguments)
         if (result.status === 'error') {
-          if (failures >= 3) {
-            messages.push({
-              role: 'tool',
-              toolCallId: call.id,
-              toolName: call.name,
-              content: JSON.stringify({
-                status: 'error',
-                code: 'REPEATED_FAILED_CALL',
-                message:
-                  'This exact tool call has failed repeatedly. Stop retrying it; answer with what you have or ask a clarifying question.'
-              })
-            })
-            continue
-          }
+          toolFailures.set(call.name, consecutiveFailures + 1)
+          emptyStreak = 0
+          this.trace?.({
+            kind: 'tool_call',
+            name: call.name,
+            status: 'error',
+            code: result.code,
+            detail:
+              result.code === 'INVALID_TOOL_ARGUMENTS'
+                ? truncate(result.message + ' | args: ' + JSON.stringify(call.arguments), 400)
+                : truncate(result.message, 300)
+          })
           messages.push({
             role: 'tool',
             toolCallId: call.id,
@@ -251,6 +296,16 @@ export class AssistantSession {
           })
           continue
         }
+        // A successful result is new information: the per-tool failure
+        // counters start fresh.
+        toolFailures.clear()
+        emptyStreak = result.empty ? emptyStreak + 1 : 0
+        this.trace?.({
+          kind: 'tool_call',
+          name: call.name,
+          status: 'ok',
+          empty: result.empty === true
+        })
         const handle = 'T' + String(issuedHandles.size + 1)
         issuedHandles.set(handle, call.name)
         const payload = JSON.stringify({ handle, status: 'ok', result: result.data })
@@ -260,6 +315,37 @@ export class AssistantSession {
           toolName: call.name,
           content: truncate(payload, this.maxResultCharacters)
         })
+        if (emptyStreak >= 2 && !nudgedEmpty) {
+          // Two consecutive empty results are a bounded signal that the
+          // model is searching for data that is not there; nudge it to
+          // report the gap instead of burning rounds.
+          nudgedEmpty = true
+          messages.push({
+            role: 'user',
+            content:
+              'The last searches returned no data. Do not keep searching for data that is not there; finish now, report that the period is unavailable, and name alternative periods the evidence does cover.'
+          })
+        }
+        const signature = call.name + ':' + JSON.stringify(call.arguments)
+        const seen = (seenCalls.get(signature) ?? 0) + 1
+        seenCalls.set(signature, seen)
+        if (seen >= 3) {
+          // The same call repeating without new information is a loop,
+          // not progress; end the turn instead of burning rounds.
+          return this.conclude(
+            question,
+            {
+              outcome: 'PARTIAL',
+              answer:
+                'I reached the same tool result repeatedly without new information, so I stopped before finishing this question.',
+              citations: [],
+              gaps: ['repeated identical tool calls']
+            },
+            rounds,
+            toolCallCount,
+            false
+          )
+        }
       }
     }
 

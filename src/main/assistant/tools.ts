@@ -23,7 +23,8 @@ import { EntityNotFoundError } from '../domain/errors'
 import type { ModelToolSpec } from './model'
 
 export type AssistantToolResult =
-  { status: 'ok'; data: unknown } | { status: 'error'; code: string; message: string }
+  | { status: 'ok'; data: unknown; empty?: boolean }
+  | { status: 'error'; code: string; message: string }
 
 export type AssistantToolDefinition = {
   name: string
@@ -42,7 +43,30 @@ const explicitPeriodSchema = z.strictObject({
   dateTo: isoDateSchema
 })
 
-const periodReferenceSchema = z.union([periodPresetSchema, explicitPeriodSchema])
+// Local models sometimes encode a nested period object as a JSON string or
+// send a bare preset name. Normalize those forms deterministically at the
+// boundary so the strict schema still validates the canonical shape.
+function normalizePeriodReference(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  if ((assistantPeriodPresets as readonly string[]).includes(trimmed)) {
+    return { preset: trimmed }
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed
+    }
+  } catch {
+    // Not JSON; keep the original value so the schema reports the error.
+  }
+  return value
+}
+
+const periodReferenceSchema = z.preprocess(
+  normalizePeriodReference,
+  z.union([periodPresetSchema, explicitPeriodSchema])
+)
 
 const periodReferenceJsonSchema = {
   oneOf: [
@@ -178,6 +202,7 @@ export class AssistantToolRegistry {
         }
         return {
           status: 'ok',
+          empty: !dashboard.hasData,
           data: {
             period: {
               dateFrom: dashboard.period.dateFrom,
@@ -332,11 +357,12 @@ export class AssistantToolRegistry {
         })
         return {
           status: 'ok',
+          empty: page.total === 0,
           data: {
             total: page.total,
             returned: items.length,
             items,
-            note: 'Amounts are signed integer cents. Refunds reduce spending; own transfers and reconciled card settlements are excluded from dashboard spending.'
+            note: 'Amounts are signed integer cents. These rows are a list, not a spending total: never total them yourself, use summarize_finances or compare_periods for totals. Refunds reduce spending; own transfers and reconciled card settlements are excluded from dashboard spending.'
           }
         }
       }

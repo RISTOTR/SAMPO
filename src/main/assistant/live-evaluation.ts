@@ -1,4 +1,4 @@
-import { AssistantSession, type AssistantOutcome } from './session'
+import { AssistantSession, type AssistantOutcome, type AssistantTraceEvent } from './session'
 import { AssistantToolRegistry } from './tools'
 import { createAssistantFixture } from './fixture'
 import { localIsoDate } from './periods'
@@ -123,6 +123,7 @@ export type EvaluationPromptResult = {
   finished: boolean
   rounds: number
   toolCallCount: number
+  latencyMs: number
   passed: boolean
   failures: string[]
   answer: string
@@ -155,6 +156,7 @@ export function checkPromptResult(
     finished: result.finished,
     rounds: 0,
     toolCallCount: 0,
+    latencyMs: 0,
     passed: failures.length === 0,
     failures,
     answer: result.answer
@@ -194,19 +196,33 @@ export async function runLiveEvaluation(argv: string[]): Promise<number> {
   console.log('')
 
   for (const conversation of evaluationConversations) {
+    const traceEvents: AssistantTraceEvent[] = []
     const session = new AssistantSession({
       model,
       registry,
-      periodContext: { today: localIsoDate(new Date()) }
+      periodContext: { today: localIsoDate(new Date()) },
+      trace: (event) => traceEvents.push(event)
     })
     for (const prompt of conversation.prompts) {
+      traceEvents.length = 0
+      const startedAt = Date.now()
       const answer = await session.ask(prompt.prompt)
+      const latencyMs = Date.now() - startedAt
       const checked = checkPromptResult(conversation.id, prompt, answer)
       checked.rounds = answer.rounds
       checked.toolCallCount = answer.toolCallCount
+      checked.latencyMs = latencyMs
       results.push(checked)
       console.log(
-        '[' + (checked.passed ? 'PASS' : 'FAIL') + '] ' + conversation.id + ' :: ' + prompt.prompt
+        '[' +
+          (checked.passed ? 'PASS' : 'FAIL') +
+          '] ' +
+          conversation.id +
+          ' :: ' +
+          prompt.prompt +
+          ' (' +
+          Math.round(latencyMs / 100) / 10 +
+          's)'
       )
       console.log(
         '  outcome: ' +
@@ -218,13 +234,43 @@ export async function runLiveEvaluation(argv: string[]): Promise<number> {
       )
       if (!checked.passed) {
         for (const failure of checked.failures) console.log('  failure: ' + failure)
+        console.log(
+          '  trace: ' +
+            (traceEvents.length > 0
+              ? traceEvents
+                  .map((event) =>
+                    event.status === 'ok'
+                      ? event.empty
+                        ? event.name + '(empty)'
+                        : event.name + '(ok)'
+                      : event.name +
+                        '(' +
+                        (event.code ?? 'error') +
+                        (event.detail ? ': ' + event.detail : '') +
+                        ')'
+                  )
+                  .join(', ')
+              : 'none')
+        )
+        console.log('  answer: ' + checked.answer.slice(0, 300).replace(/\n/g, ' '))
       }
     }
   }
 
   const passed = results.filter((result) => result.passed).length
+  const totalLatencyMs = results.reduce((total, result) => total + result.latencyMs, 0)
   console.log('')
-  console.log('Summary: ' + passed + '/' + results.length + ' evaluation prompts passed.')
+  console.log(
+    'Summary: ' +
+      passed +
+      '/' +
+      results.length +
+      ' evaluation prompts passed. Total latency: ' +
+      Math.round(totalLatencyMs / 100) / 10 +
+      's, average: ' +
+      Math.round(totalLatencyMs / results.length / 100) / 10 +
+      's per prompt.'
+  )
   fixture.close()
   return passed === results.length ? 0 : 1
 }
