@@ -101,6 +101,28 @@ const ownTransferExpression = `CASE WHEN ${ownTransferPredicate} THEN transactio
 // Own transfers and unclassified incoming movements are not earned income.
 const cashFlowExpression = `(${incomeExpression}) - (${spendExpression})`
 
+export type PeriodComparisonTotals = {
+  spendingCents: number
+  incomeCents: number
+  netCashFlowCents: number
+  transactionCount: number
+}
+
+export type PeriodComparisonGroup = {
+  label: string
+  amountCentsA: number
+  amountCentsB: number
+  differenceCents: number
+}
+
+export type PeriodComparisonResult = {
+  periodA: { dateFrom: string; dateTo: string }
+  periodB: { dateFrom: string; dateTo: string }
+  groupBy: 'category' | 'merchant'
+  totalsA: PeriodComparisonTotals
+  totalsB: PeriodComparisonTotals
+  groups: PeriodComparisonGroup[]
+}
 export class DashboardAnalyticsService {
   constructor(private readonly database: Database) {}
 
@@ -331,6 +353,124 @@ export class DashboardAnalyticsService {
     }))
   }
 
+  resolvePeriodReference(input: DashboardQuery = {}): {
+    dateFrom?: string
+    dateTo?: string
+    label: string
+  } {
+    const period = this.resolvePeriod(input)
+    return { dateFrom: period.dateFrom, dateTo: period.dateTo, label: period.label }
+  }
+
+  comparePeriods(input: {
+    dateFromA: string
+    dateToA: string
+    dateFromB: string
+    dateToB: string
+    groupBy: 'category' | 'merchant'
+  }): PeriodComparisonResult {
+    const totalsA = this.amounts(input.dateFromA, input.dateToA)
+    const totalsB = this.amounts(input.dateFromB, input.dateToB)
+    const rowsA =
+      input.groupBy === 'category'
+        ? this.categoryRows(input.dateFromA, input.dateToA)
+        : this.merchantComparisonRows(input.dateFromA, input.dateToA)
+    const rowsB =
+      input.groupBy === 'category'
+        ? this.categoryRows(input.dateFromB, input.dateToB)
+        : this.merchantComparisonRows(input.dateFromB, input.dateToB)
+    if (input.groupBy === 'category') {
+      const sumA = rowsA.reduce((sum, row) => sum + row.amountCents, 0)
+      const sumB = rowsB.reduce((sum, row) => sum + row.amountCents, 0)
+      if (sumA !== (totalsA.spendingCents ?? 0)) {
+        throw new Error('Period comparison category totals do not match total spending.')
+      }
+      if (sumB !== (totalsB.spendingCents ?? 0)) {
+        throw new Error('Period comparison category totals do not match total spending.')
+      }
+    }
+    type ComparisonRow = { key: string; label: string; amountCents: number }
+    const comparisonRowsA: ComparisonRow[] =
+      input.groupBy === 'category'
+        ? rowsA.map((row) => ({
+            key: categoryKey(row),
+            label: categoryPathFor(row).join(' / '),
+            amountCents: row.amountCents
+          }))
+        : rowsA.map((row) => ({
+            key: merchantComparisonKey(row),
+            label: merchantComparisonLabel(row),
+            amountCents: row.amountCents
+          }))
+    const comparisonRowsB: ComparisonRow[] =
+      input.groupBy === 'category'
+        ? rowsB.map((row) => ({
+            key: categoryKey(row),
+            label: categoryPathFor(row).join(' / '),
+            amountCents: row.amountCents
+          }))
+        : rowsB.map((row) => ({
+            key: merchantComparisonKey(row),
+            label: merchantComparisonLabel(row),
+            amountCents: row.amountCents
+          }))
+    const merged = new Map<string, Omit<PeriodComparisonGroup, 'differenceCents'>>()
+    for (const row of comparisonRowsA) {
+      merged.set(row.key, { label: row.label, amountCentsA: row.amountCents, amountCentsB: 0 })
+    }
+    for (const row of comparisonRowsB) {
+      const existing = merged.get(row.key)
+      if (existing) {
+        existing.amountCentsB = row.amountCents
+      } else {
+        merged.set(row.key, { label: row.label, amountCentsA: 0, amountCentsB: row.amountCents })
+      }
+    }
+    const groups = [...merged.values()]
+      .map((group) => ({
+        ...group,
+        differenceCents: group.amountCentsB - group.amountCentsA
+      }))
+      .sort((left, right) => Math.abs(right.differenceCents) - Math.abs(left.differenceCents))
+      .slice(0, 12)
+    return {
+      periodA: { dateFrom: input.dateFromA, dateTo: input.dateToA },
+      periodB: { dateFrom: input.dateFromB, dateTo: input.dateToB },
+      groupBy: input.groupBy,
+      totalsA: {
+        spendingCents: totalsA.spendingCents ?? 0,
+        incomeCents: totalsA.incomeCents ?? 0,
+        netCashFlowCents: totalsA.netCashFlowCents ?? 0,
+        transactionCount: totalsA.transactionCount
+      },
+      totalsB: {
+        spendingCents: totalsB.spendingCents ?? 0,
+        incomeCents: totalsB.incomeCents ?? 0,
+        netCashFlowCents: totalsB.netCashFlowCents ?? 0,
+        transactionCount: totalsB.transactionCount
+      },
+      groups
+    }
+  }
+
+  private merchantComparisonRows(dateFrom: string, dateTo: string): MerchantRow[] {
+    const sql = `
+      SELECT merchants.id AS merchantId, merchants.name AS merchantName,
+        CASE WHEN merchants.id IS NULL THEN transactions.original_description ELSE NULL END AS originalDescription,
+        SUM(${spendExpression}) AS amountCents,
+        COUNT(*) AS transactionCount
+      ${baseFrom()}
+      LEFT JOIN transaction_classifications classification
+        ON classification.transaction_id = transactions.id
+        AND classification.classification_status = 'confirmed'
+      LEFT JOIN merchants ON merchants.id = classification.merchant_id
+      ${baseWhere()}
+        AND (${spendExpression}) != 0
+      GROUP BY merchants.id, merchants.name, originalDescription
+      HAVING amountCents != 0
+    `
+    return this.database.prepare(sql).all({ dateFrom, dateTo }) as MerchantRow[]
+  }
   private recurring(dateFrom: string, dateTo: string): DashboardDataDto['recurring'] {
     const row = this.database
       .prepare(
@@ -636,4 +776,12 @@ function monthLabel(month: string): string {
 
 function iso(date: Date): string {
   return date.toISOString().slice(0, 10)
+}
+
+function merchantComparisonKey(row: MerchantRow): string {
+  return row.merchantId ?? 'description:' + (row.originalDescription ?? '')
+}
+
+function merchantComparisonLabel(row: MerchantRow): string {
+  return row.merchantName ?? row.originalDescription ?? 'Unresolved merchant'
 }

@@ -100,8 +100,8 @@ Current milestone: Phase 8 - Recurring Payments and Subscriptions in progress.
 ## Phase 10 - AI Analysis Extensions
 
 - Monthly explanations
-- Natural-language questions
-- Strict data minimisation for any expanded AI use
+- Natural-language questions - Ask Sampo core, local inference and development launcher complete (synthetic data; no renderer activation yet)
+- Strict data minimisation for any expanded AI use - local-only inference with no cloud fallback
 
 ## Phase 11 - Distribution
 

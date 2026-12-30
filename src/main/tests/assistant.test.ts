@@ -1,0 +1,473 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'fs'
+import { join } from 'path'
+import { tmpdir } from 'os'
+import type { AssistantFixture } from '../assistant/fixture'
+import { assistantFixtureExpectations, createAssistantFixture } from '../assistant/fixture'
+import { AssistantToolRegistry, type AssistantToolResult } from '../assistant/tools'
+import { AssistantSession } from '../assistant/session'
+import { MerchantAliasRepository } from '../storage/categorisation'
+import type { AgentModel, AssistantToolCall, ModelMessage, ModelTurn } from '../assistant/model'
+
+class ScriptedModel implements AgentModel {
+  readonly provider = 'local' as const
+  readonly modelName = 'scripted-test-model'
+  readonly turns: (ModelTurn | Error)[]
+  readonly recordedMessages: ModelMessage[][] = []
+  private index = 0
+
+  constructor(turns: (ModelTurn | Error)[]) {
+    this.turns = turns
+  }
+
+  async generate(messages: ModelMessage[]): Promise<ModelTurn> {
+    this.recordedMessages.push(messages.map((message) => ({ ...message })))
+    const turn = this.turns[this.index]
+    this.index += 1
+    if (turn === undefined) throw new Error('ScriptedModel ran out of scripted turns')
+    if (turn instanceof Error) throw turn
+    return turn
+  }
+}
+
+function toolCall(name: string, args: Record<string, unknown>): AssistantToolCall {
+  return {
+    id: 'call-' + name + '-' + Math.random().toString(36).slice(2, 8),
+    name,
+    arguments: args
+  }
+}
+
+function toolCalls(...calls: AssistantToolCall[]): ModelTurn {
+  return { kind: 'tool_calls', calls }
+}
+
+function textMessage(text: string): ModelTurn {
+  return { kind: 'message', text }
+}
+
+function finishCall(args: Record<string, unknown>): ModelTurn {
+  return {
+    kind: 'tool_calls',
+    calls: [{ id: 'call-finish', name: 'finish_answer', arguments: args }]
+  }
+}
+
+function okData(result: AssistantToolResult): Record<string, unknown> {
+  expect(result.status).toBe('ok')
+  return result.status === 'ok' ? (result.data as Record<string, unknown>) : {}
+}
+
+describe('assistant tools', () => {
+  let directory: string
+  let fixture: AssistantFixture
+  let registry: AssistantToolRegistry
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'sampo-assistant-'))
+    fixture = createAssistantFixture(join(directory, 'fixture.sqlite3'))
+    registry = new AssistantToolRegistry(fixture.database)
+  })
+
+  afterEach(() => {
+    fixture.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  it('summarizes an explicit period with deterministic integer-cent totals', () => {
+    const result = registry.execute('summarize_finances', {
+      period: { dateFrom: '2026-10-01', dateTo: '2026-10-31' }
+    })
+    const data = okData(result)
+    expect(data.spendingCents).toBe(assistantFixtureExpectations.octoberSpendingCents)
+    expect(data.incomeCents).toBe(assistantFixtureExpectations.monthlyIncomeCents)
+    expect(data.netCashFlowCents).toBe(
+      assistantFixtureExpectations.monthlyIncomeCents -
+        assistantFixtureExpectations.octoberSpendingCents
+    )
+    expect(String(data.limitations).toLowerCase()).toContain('transfer detection is incomplete')
+  })
+
+  it('defaults the summary period to the latest imported month', () => {
+    const result = registry.execute('summarize_finances', {})
+    const data = okData(result)
+    expect(data.spendingCents).toBe(assistantFixtureExpectations.decemberSpendingCents)
+    expect(JSON.stringify(data.period)).toContain('2026-12')
+  })
+
+  it('rejects an unordered explicit period', () => {
+    const result = registry.execute('summarize_finances', {
+      period: { dateFrom: '2026-12-31', dateTo: '2026-10-01' }
+    })
+    expect(result.status).toBe('error')
+    expect(result.status === 'error' && result.code).toBe('TOOL_EXECUTION_FAILED')
+  })
+
+  it('compares two periods by category with exact group differences', () => {
+    const result = registry.execute('compare_periods', {
+      periodA: { dateFrom: '2026-10-01', dateTo: '2026-10-31' },
+      periodB: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
+      groupBy: 'category'
+    })
+    const data = okData(result)
+    const totalsA = data.totalsA as { spendingCents: number }
+    const totalsB = data.totalsB as { spendingCents: number }
+    expect(totalsA.spendingCents).toBe(assistantFixtureExpectations.octoberSpendingCents)
+    expect(totalsB.spendingCents).toBe(assistantFixtureExpectations.novemberSpendingCents)
+    const groups = data.groups as { label: string; differenceCents: number }[]
+    const groceries = groups.find((group) => group.label.includes('Groceries'))
+    expect(groceries).toBeDefined()
+    expect(groceries?.differenceCents).toBe(assistantFixtureExpectations.groceryIncreaseCents)
+  })
+
+  it('compares two periods by merchant', () => {
+    const result = registry.execute('compare_periods', {
+      periodA: { dateFrom: '2026-10-01', dateTo: '2026-10-31' },
+      periodB: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
+      groupBy: 'merchant'
+    })
+    const data = okData(result)
+    const groups = data.groups as { label: string; differenceCents: number }[]
+    const mart = groups.find((group) => group.label === 'Synthetic Mart')
+    expect(mart).toBeDefined()
+    expect(mart?.differenceCents).toBe(assistantFixtureExpectations.groceryIncreaseCents)
+  })
+
+  it('queries transactions with classification enrichment', () => {
+    const result = registry.execute('query_transactions', {
+      search: 'SYNTHETIC MART BARCELONA',
+      limit: 10
+    })
+    const data = okData(result)
+    expect(data.total).toBe(7)
+    const items = data.items as { merchantName?: string; categoryName?: string }[]
+    expect(items.length).toBe(7)
+    expect(items.filter((item) => item.merchantName === 'Synthetic Mart')).toHaveLength(6)
+  })
+
+  it('returns full detail for a refund with its classification', () => {
+    const refundId = fixture.transactionIds['2026-11-12 SYNTHETIC MART BARCELONA']
+    const result = registry.execute('get_transaction_detail', { transactionId: refundId })
+    const data = okData(result)
+    const transaction = data.transaction as { amountCents: number; transactionType: string }
+    expect(transaction.amountCents).toBe(assistantFixtureExpectations.refundCents)
+    expect(transaction.transactionType).toBe('refund')
+    const classification = data.classification as {
+      merchantName?: string
+      categoryName?: string
+    }
+    expect(classification.merchantName).toBe('Synthetic Mart')
+    expect(classification.categoryName).toBe('Food / Groceries')
+  })
+
+  it('returns reconciliation links for a card settlement', () => {
+    const result = registry.execute('get_transaction_detail', {
+      transactionId: fixture.settlementTransactionId
+    })
+    const data = okData(result)
+    const links = data.links as { kind: string; direction: string; counterparty?: { id: string } }[]
+    expect(links).toHaveLength(3)
+    expect(links.every((link) => link.kind === 'card_settlement')).toBe(true)
+    expect(links.every((link) => link.direction === 'outgoing')).toBe(true)
+  })
+
+  it('resolves merchants by exact name, alias and unresolved intermediaries', () => {
+    const exact = registry.execute('resolve_merchant', { name: 'Synthetic Mart' })
+    expect(okData(exact).status).toBe('matched')
+
+    const aliases = new MerchantAliasRepository(fixture.database)
+    aliases.create({
+      merchantId: fixture.merchantIds.mart,
+      matchKind: 'starts_with',
+      pattern: 'MART '
+    })
+    const alias = registry.execute('resolve_merchant', { name: 'MART -85.50' })
+    expect(okData(alias).status).toBe('matched')
+
+    const unresolved = registry.execute('resolve_merchant', { name: 'NORDPAY CHECKOUT' })
+    const unresolvedData = okData(unresolved)
+    expect(unresolvedData.status).toBe('unresolved')
+    expect(String(unresolvedData.note).length).toBeGreaterThan(0)
+  })
+
+  it('lists recurring series and confirms the subscription', () => {
+    const listed = registry.execute('list_recurring_series', { status: 'confirmed' })
+    const listedData = okData(listed)
+    const series = listedData.series as {
+      seriesId: string
+      recurrenceType: string
+      typicalAmountCents: number
+    }[]
+    expect(series).toHaveLength(1)
+    expect(series[0].seriesId).toBe(fixture.streamlySeriesId)
+    expect(series[0].recurrenceType).toBe('subscription')
+    expect(series[0].typicalAmountCents).toBe(assistantFixtureExpectations.streamlyMonthlyCents)
+
+    const detail = registry.execute('get_recurring_series', {
+      seriesId: fixture.streamlySeriesId
+    })
+    const detailData = okData(detail)
+    const occurrences = detailData.occurrences as { amountCents: number }[]
+    expect(occurrences).toHaveLength(3)
+    expect(occurrences.every((occurrence) => occurrence.amountCents === -999)).toBe(true)
+  })
+
+  it('reports unknown tools and invalid arguments as structured errors', () => {
+    const unknown = registry.execute('no_such_tool', {})
+    expect(unknown.status === 'error' && unknown.code).toBe('UNKNOWN_TOOL')
+
+    const invalid = registry.execute('query_transactions', { limit: 999 })
+    expect(invalid.status === 'error' && invalid.code).toBe('INVALID_TOOL_ARGUMENTS')
+
+    const strict = registry.execute('query_transactions', { search: 'MART', unexpected: true })
+    expect(strict.status === 'error' && strict.code).toBe('INVALID_TOOL_ARGUMENTS')
+  })
+})
+
+describe('assistant session', () => {
+  let directory: string
+  let fixture: AssistantFixture
+  let registry: AssistantToolRegistry
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'sampo-assistant-'))
+    fixture = createAssistantFixture(join(directory, 'fixture.sqlite3'))
+    registry = new AssistantToolRegistry(fixture.database)
+  })
+
+  afterEach(() => {
+    fixture.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  function session(model: AgentModel, overrides = {}): AssistantSession {
+    return new AssistantSession({
+      model,
+      registry,
+      periodContext: { today: '2026-12-30', latestImportedMonth: '2026-12' },
+      ...overrides
+    })
+  }
+
+  it('answers with a citation when the model uses the tool and finish contract', async () => {
+    const model = new ScriptedModel([
+      toolCalls(toolCall('summarize_finances', { period: { preset: 'latest_month' } })),
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'You spent 114.09 EUR in December 2026.',
+        citations: [{ handle: 'T1' }]
+      })
+    ])
+    const answer = await session(model).ask('How much did I spend in December 2026?')
+    expect(answer.outcome).toBe('ANSWERED')
+    expect(answer.finished).toBe(true)
+    expect(answer.citations).toEqual([{ handle: 'T1', tool: 'summarize_finances' }])
+    expect(answer.toolCallCount).toBe(1)
+    const toolMessage = model.recordedMessages[1].find((message) => message.role === 'tool')
+    expect(toolMessage?.content).toContain('11409')
+    expect(toolMessage?.content).toContain('"handle":"T1"')
+  })
+
+  it('rejects CLARIFICATION without a clarifying question and accepts a valid one', async () => {
+    const model = new ScriptedModel([
+      finishCall({ outcome: 'CLARIFICATION', answer: 'Which periods?' }),
+      finishCall({
+        outcome: 'CLARIFICATION',
+        answer: 'I need the periods to compare.',
+        clarificationQuestion: 'Which two periods would you like me to compare?'
+      })
+    ])
+    const answer = await session(model).ask('Compare my spending.')
+    expect(answer.outcome).toBe('CLARIFICATION')
+    expect(answer.clarificationQuestion).toBe('Which two periods would you like me to compare?')
+    const feedback = model.recordedMessages[1].find(
+      (message) => message.role === 'tool' && message.content.includes('INVALID_FINISH')
+    )
+    expect(feedback).toBeDefined()
+  })
+
+  it('rejects ANSWERED without citations', async () => {
+    const model = new ScriptedModel([
+      toolCalls(toolCall('summarize_finances', {})),
+      finishCall({ outcome: 'ANSWERED', answer: 'You spent a lot.' }),
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'You spent 114.09 EUR in December 2026.',
+        citations: [{ handle: 'T1' }]
+      })
+    ])
+    const answer = await session(model).ask('How much did I spend?')
+    expect(answer.outcome).toBe('ANSWERED')
+    expect(answer.finished).toBe(true)
+    const feedback = model.recordedMessages[2].find(
+      (message) => message.role === 'tool' && message.content.includes('at least one citation')
+    )
+    expect(feedback).toBeDefined()
+  })
+
+  it('rejects PARTIAL without gaps', async () => {
+    const model = new ScriptedModel([
+      finishCall({ outcome: 'PARTIAL', answer: 'I could not fully answer.' }),
+      finishCall({
+        outcome: 'PARTIAL',
+        answer: 'I could not fully answer.',
+        gaps: ['no data for the requested period']
+      })
+    ])
+    const answer = await session(model).ask('Tell me something odd.')
+    expect(answer.outcome).toBe('PARTIAL')
+    expect(answer.finished).toBe(true)
+    expect(answer.gaps).toEqual(['no data for the requested period'])
+  })
+
+  it('rejects unknown citation handles', async () => {
+    const model = new ScriptedModel([
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'You spent 114.09 EUR.',
+        citations: [{ handle: 'T9' }]
+      }),
+      finishCall({
+        outcome: 'PARTIAL',
+        answer: 'I could not gather evidence.',
+        gaps: ['no tool results were produced']
+      })
+    ])
+    const answer = await session(model).ask('How much did I spend?')
+    expect(answer.outcome).toBe('PARTIAL')
+    const feedback = model.recordedMessages[1].find(
+      (message) => message.role === 'tool' && message.content.includes('Unknown citation handles')
+    )
+    expect(feedback).toBeDefined()
+  })
+
+  it('surfaces unknown tools and invalid arguments to the model as errors', async () => {
+    const model = new ScriptedModel([
+      toolCalls(toolCall('no_such_tool', {}), toolCall('query_transactions', { limit: 999 })),
+      finishCall({
+        outcome: 'PARTIAL',
+        answer: 'I could not query the records.',
+        gaps: ['the requested tool call was invalid']
+      })
+    ])
+    const answer = await session(model).ask('Do the thing.')
+    expect(answer.outcome).toBe('PARTIAL')
+    expect(answer.toolCallCount).toBe(2)
+    const toolMessages = model.recordedMessages[1].filter((message) => message.role === 'tool')
+    expect(toolMessages.some((message) => message.content.includes('UNKNOWN_TOOL'))).toBe(true)
+    expect(toolMessages.some((message) => message.content.includes('INVALID_TOOL_ARGUMENTS'))).toBe(
+      true
+    )
+  })
+
+  it('retries a provider error once without consuming a round', async () => {
+    const model = new ScriptedModel([
+      new Error('socket hang up'),
+      toolCalls(toolCall('summarize_finances', {})),
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'You spent 114.09 EUR in December 2026.',
+        citations: [{ handle: 'T1' }]
+      })
+    ])
+    const answer = await session(model).ask('How much did I spend?')
+    expect(answer.outcome).toBe('ANSWERED')
+    expect(answer.rounds).toBe(2)
+  })
+
+  it('returns an unfinished partial answer when the provider keeps failing', async () => {
+    const model = new ScriptedModel([new Error('down'), new Error('still down')])
+    const answer = await session(model).ask('How much did I spend?')
+    expect(answer.outcome).toBe('PARTIAL')
+    expect(answer.finished).toBe(false)
+    expect(answer.error).toContain('down')
+    expect(answer.gaps).toContain('the local model did not respond')
+  })
+
+  it('stops at the round budget with an unfinished partial answer', async () => {
+    const model = new ScriptedModel(
+      Array.from({ length: 4 }, () => toolCalls(toolCall('summarize_finances', {})))
+    )
+    const answer = await session(model, { maxRounds: 2 }).ask('How much did I spend?')
+    expect(answer.outcome).toBe('PARTIAL')
+    expect(answer.finished).toBe(false)
+    expect(answer.rounds).toBe(2)
+    expect(answer.gaps).toContain('round budget exhausted')
+  })
+
+  it('nudges plain text once and then completes through the contract', async () => {
+    const model = new ScriptedModel([
+      textMessage('I think you spent a fair amount in December.'),
+      toolCalls(toolCall('summarize_finances', {})),
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'You spent 114.09 EUR in December 2026.',
+        citations: [{ handle: 'T1' }]
+      })
+    ])
+    const answer = await session(model).ask('How much did I spend?')
+    expect(answer.outcome).toBe('ANSWERED')
+    expect(answer.finished).toBe(true)
+    const nudge = model.recordedMessages[1].find(
+      (message) => message.role === 'user' && message.content.includes('finish_answer')
+    )
+    expect(nudge).toBeDefined()
+  })
+
+  it('reports a contract gap when the model never uses the finish tool', async () => {
+    const model = new ScriptedModel([
+      textMessage('I think you spent a fair amount.'),
+      textMessage('Really, a fair amount.')
+    ])
+    const answer = await session(model).ask('How much did I spend?')
+    expect(answer.outcome).toBe('PARTIAL')
+    expect(answer.finished).toBe(false)
+    expect(answer.gaps).toContain('the model did not use the finish tool contract')
+  })
+
+  it('keeps follow-up context across turns', async () => {
+    const model = new ScriptedModel([
+      toolCalls(toolCall('summarize_finances', {})),
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'You spent 114.09 EUR in December 2026.',
+        citations: [{ handle: 'T1' }]
+      }),
+      toolCalls(toolCall('summarize_finances', { period: { preset: 'previous_month' } })),
+      finishCall({
+        outcome: 'ANSWERED',
+        answer: 'In November 2026 you spent 471.64 EUR.',
+        citations: [{ handle: 'T1' }]
+      })
+    ])
+    const active = session(model)
+    await active.ask('How much did I spend in December 2026?')
+    const second = await active.ask('And in November 2026?')
+    expect(second.outcome).toBe('ANSWERED')
+    const secondTurnMessages = model.recordedMessages[2]
+    expect(secondTurnMessages.some((message) => message.content.includes('December 2026?'))).toBe(
+      true
+    )
+    expect(secondTurnMessages.some((message) => message.content.includes('114.09'))).toBe(true)
+  })
+
+  it('flags repeated failing tool calls and stops the retry loop', async () => {
+    const model = new ScriptedModel([
+      toolCalls(toolCall('get_transaction_detail', { transactionId: 'not-a-uuid' })),
+      toolCalls(toolCall('get_transaction_detail', { transactionId: 'not-a-uuid' })),
+      toolCalls(toolCall('get_transaction_detail', { transactionId: 'not-a-uuid' })),
+      finishCall({
+        outcome: 'PARTIAL',
+        answer: 'I could not open that transaction.',
+        gaps: ['the transaction reference was invalid']
+      })
+    ])
+    const answer = await session(model).ask('Show me that transaction.')
+    expect(answer.outcome).toBe('PARTIAL')
+    const finalMessages = model.recordedMessages[3]
+    const flagged = finalMessages.find(
+      (message) => message.role === 'tool' && message.content.includes('REPEATED_FAILED_CALL')
+    )
+    expect(flagged).toBeDefined()
+  })
+})

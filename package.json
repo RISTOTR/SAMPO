@@ -17,6 +17,8 @@
     "test": "npm run rebuild:native:node && vitest",
     "test:run": "npm run rebuild:native:node && vitest run",
     "test:coverage": "npm run rebuild:native:node && vitest run --coverage",
+    "ask:sampo": "node scripts/assistant/launch.mjs",
+    "assistant:evaluate": "node scripts/assistant/launch.mjs --eval",
     "start": "electron-vite preview",
     "dev": "npm run rebuild:native:electron && electron-vite dev",
     "build": "npm run typecheck && electron-vite build",

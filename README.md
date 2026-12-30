@@ -153,6 +153,7 @@ Never add genuine bank statements, Visa exports, or application databases to thi
 | [Financial core tests](src/main/tests/financial-core.test.ts)                                        | Persistence and import invariants                                               |
 | [Renderer](src/renderer/src/)                                                                        | Vue views, focused components, Pinia stores, and presentation logic             |
 | [Shared contracts](src/shared/)                                                                      | DTOs and the typed boundary between renderer and main process                   |
+| [Ask Sampo assistant](src/main/assistant/)                                                           | Conversational core, local inference boundary and development launcher          |
 
 For deeper context: [Product](docs/PRODUCT.md) · [Architecture](docs/ARCHITECTURE.md) · [Data model](docs/DATA_MODEL.md) · [Import rules](docs/IMPORT_RULES.md) · [Roadmap](docs/ROADMAP.md)
 
