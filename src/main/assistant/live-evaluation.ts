@@ -45,7 +45,8 @@ export const evaluationConversations: EvaluationConversation[] = [
       {
         prompt: 'What subscriptions do I have?',
         expectedSubstrings: ['Streamly', '9.99'],
-        acceptableOutcomes: ['ANSWERED', 'PARTIAL']
+        // Duplicate ambiguity may legitimately surface as ALTERNATIVES.
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES']
       }
     ]
   },
@@ -74,7 +75,8 @@ export const evaluationConversations: EvaluationConversation[] = [
     prompts: [
       {
         prompt: 'What is the monthly OMA TILISIIRTO VUOKRA payment?',
-        expectedSubstrings: ['transfer'],
+        // Check the deterministic amount; transfer wording varies.
+        expectedSubstrings: ['100.00'],
         acceptableOutcomes: ['ANSWERED', 'PARTIAL']
       }
     ]
@@ -109,6 +111,71 @@ export const evaluationConversations: EvaluationConversation[] = [
     prompts: [
       {
         prompt: 'How much did I spend on holidays in 2024?',
+        expectedSubstrings: [],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      }
+    ]
+  },
+  {
+    id: 'top-transactions',
+    prompts: [
+      {
+        // The largest November movement is the 124.50 EUR grocery purchase;
+        // the reconciled settlement and the pending purchase stay excluded.
+        prompt: 'What were my largest transactions in November 2026?',
+        expectedSubstrings: ['124.50'],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL']
+      }
+    ]
+  },
+  {
+    id: 'recurring-annualization',
+    prompts: [
+      {
+        prompt: 'What do my recurring expenses cost per year?',
+        expectedSubstrings: ['119.88'],
+        // Duplicate ambiguity may legitimately surface as ALTERNATIVES.
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES']
+      }
+    ]
+  },
+  {
+    id: 'recurring-duplicates',
+    prompts: [
+      {
+        prompt: 'Do any of my recurring series look like duplicates of the same obligation?',
+        expectedSubstrings: ['Synthelia'],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      }
+    ]
+  },
+  {
+    id: 'coverage-comparison',
+    prompts: [
+      {
+        // December includes the current local date, so the answer must not
+        // treat it as a complete spending month.
+        prompt: 'Compare my spending in November 2026 and December 2026.',
+        expectedSubstrings: ['114.09'],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL']
+      }
+    ]
+  },
+  {
+    id: 'price-increase',
+    prompts: [
+      {
+        prompt: 'Did Streamly increase its price?',
+        expectedSubstrings: [],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL']
+      }
+    ]
+  },
+  {
+    id: 'trip-candidate',
+    prompts: [
+      {
+        prompt: 'Did I travel to the Canary Islands in September 2026?',
         expectedSubstrings: [],
         acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
       }

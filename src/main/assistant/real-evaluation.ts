@@ -1,5 +1,8 @@
 import type { Database } from 'better-sqlite3'
-import { DashboardAnalyticsService } from '../dashboard/dashboard-analytics-service'
+import {
+  DashboardAnalyticsService,
+  spendExpression
+} from '../dashboard/dashboard-analytics-service'
 import { RecurringDetectionService } from '../recurring/recurring-service'
 import { assistantOutcomes, AssistantSession } from './session'
 import type { AssistantCitation, AssistantOutcome } from './session'
@@ -188,9 +191,118 @@ export function buildRealDataConversations(database: Database): RealDataConversa
             prompt: subscriptions[0]
               ? 'What subscriptions do I have?'
               : 'What recurring payments do I have?',
-            acceptableOutcomes: ['ANSWERED', 'PARTIAL'],
+            // Duplicate ambiguity may legitimately surface as ALTERNATIVES.
+            acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES'],
             expectedLabel: recurringTarget.canonicalDescription
           }
+    ]
+  })
+
+  // The authoritative top-ranked spending transaction for the latest period,
+  // computed with the same committed/non-pending semantics as the tool.
+  const topSpendRow =
+    latest.dateFrom && latest.dateTo
+      ? (database
+          .prepare(
+            `SELECT (${spendExpression}) AS spendingCents
+             FROM transactions transactions
+             JOIN import_batches batches ON batches.id = transactions.import_batch_id
+             WHERE batches.status = 'committed'
+               AND transactions.is_pending = 0
+               AND transactions.transaction_date >= @dateFrom
+               AND transactions.transaction_date <= @dateTo
+               AND (${spendExpression}) != 0
+             ORDER BY spendingCents DESC, transactions.transaction_date ASC, transactions.id ASC
+             LIMIT 1`
+          )
+          .get({ dateFrom: latest.dateFrom, dateTo: latest.dateTo }) as
+          { spendingCents: number } | undefined)
+      : undefined
+  conversations.push({
+    id: 'top-transactions',
+    prompts: [
+      !topSpendRow || latestSummary.totalSpending.amountCents === 0
+        ? {
+            prompt: 'What were my largest transactions in ' + latestLabel + '?',
+            acceptableOutcomes: ['ANSWERED', 'PARTIAL'],
+            skipReason: 'no spending in the latest imported month'
+          }
+        : {
+            prompt: 'What were my largest transactions in ' + latestLabel + '?',
+            acceptableOutcomes: ['ANSWERED', 'PARTIAL'],
+            expectedAmountCents: topSpendRow.spendingCents
+          }
+    ]
+  })
+
+  conversations.push({
+    id: 'recurring-annualization',
+    prompts: [
+      confirmed.length === 0
+        ? {
+            prompt: 'What do my recurring expenses cost per year?',
+            acceptableOutcomes: ['ANSWERED', 'PARTIAL'],
+            skipReason: 'no confirmed recurring series'
+          }
+        : {
+            prompt: 'What do my recurring expenses cost per year?',
+            acceptableOutcomes: ['ANSWERED', 'PARTIAL']
+          }
+    ]
+  })
+
+  conversations.push({
+    id: 'recurring-duplicates',
+    prompts: [
+      confirmed.length === 0
+        ? {
+            prompt: 'Do any of my recurring series look like duplicates of the same obligation?',
+            acceptableOutcomes: [...assistantOutcomes],
+            skipReason: 'no confirmed recurring series'
+          }
+        : {
+            prompt: 'Do any of my recurring series look like duplicates of the same obligation?',
+            acceptableOutcomes: [...assistantOutcomes]
+          }
+    ]
+  })
+
+  conversations.push({
+    id: 'coverage-comparison',
+    prompts: [
+      {
+        prompt: 'Compare my spending in ' + previousLabel + ' and ' + latestLabel + '.',
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL']
+      }
+    ]
+  })
+
+  conversations.push({
+    id: 'price-increase',
+    prompts: [
+      confirmed.length === 0
+        ? {
+            prompt: 'Has any of my recurring payments increased in price?',
+            // Duplicate ambiguity may legitimately surface as ALTERNATIVES.
+            acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION'],
+            skipReason: 'no confirmed recurring series'
+          }
+        : {
+            prompt: 'Has any of my recurring payments increased in price?',
+            acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+          }
+    ]
+  })
+
+  conversations.push({
+    id: 'trip-candidate',
+    prompts: [
+      {
+        // The owner's recent Canary Islands transactions are not imported;
+        // inferred holiday dates must stay candidates, never confirmed trips.
+        prompt: 'Did I travel to the Canary Islands recently?',
+        acceptableOutcomes: [...assistantOutcomes]
+      }
     ]
   })
 

@@ -31,7 +31,17 @@ export const assistantFixtureExpectations = {
   groceryIncreaseCents: 16740,
   streamlyMonthlyCents: 999,
   refundCents: 3500,
-  ownTransferCents: 10000
+  ownTransferCents: 10000,
+  // September carries a merchant-based and a description-based series for the
+  // same synthetic obligation; neither month total is disturbed by them.
+  syntheliaMerchantTypicalCents: 1299,
+  syntheliaMerchantAnnualizedCents: -15588,
+  syntheliaMerchantHistoricalSpendCents: -2598,
+  syntheliaDescriptionTypicalCents: 1649,
+  syntheliaDescriptionAnnualizedCents: -19788,
+  syntheliaDescriptionHistoricalSpendCents: -3298,
+  streamlyAnnualizedCents: -11988,
+  streamlyHistoricalSpendCents: -2997
 } as const
 
 export type AssistantFixture = {
@@ -48,6 +58,8 @@ export type AssistantFixture = {
   transactionIds: Record<string, string>
   settlementTransactionId: string
   streamlySeriesId: string
+  syntheliaMerchantSeriesId: string
+  syntheliaDescriptionSeriesId: string
   close: () => void
 }
 
@@ -70,6 +82,30 @@ type Row = {
 }
 
 const accountRows: Row[] = [
+  {
+    date: '2026-09-01',
+    description: 'SYNTHELIA STREAMING',
+    amountCents: -1499,
+    transactionType: 'expense'
+  },
+  {
+    date: '2026-09-03',
+    description: 'SYNTHELIA STREAMING MONTHLY',
+    amountCents: -1299,
+    transactionType: 'expense'
+  },
+  {
+    date: '2026-09-28',
+    description: 'SYNTHELIA STREAMING',
+    amountCents: -1799,
+    transactionType: 'expense'
+  },
+  {
+    date: '2026-09-28',
+    description: 'SYNTHELIA STREAMING MONTHLY',
+    amountCents: -1299,
+    transactionType: 'expense'
+  },
   {
     date: '2026-10-03',
     description: 'SYNTHETIC MART BARCELONA',
@@ -266,6 +302,7 @@ export function createAssistantFixture(path: string): AssistantFixture {
   const streamly = merchants.create({ name: 'Streamly' })
   const nordkraft = merchants.create({ name: 'Nordkraft Electricity' })
   const employer = merchants.create({ name: 'Synthetic Employer' })
+  const synthelia = merchants.create({ name: 'Synthelia Streaming' })
 
   const imports = new ImportService(database)
   const statement = imports.commitPreparedImport({
@@ -274,7 +311,7 @@ export function createAssistantFixture(path: string): AssistantFixture {
     sourceFileName: 'synthetic-statement.xls',
     fileSha256: statementFileHash,
     statementTransactionCount: accountRows.length,
-    statementPeriodStart: '2026-10-01',
+    statementPeriodStart: '2026-09-01',
     statementPeriodEnd: '2026-12-31',
     transactions: accountRows.map((row, index) => toNewTransaction(row, account.id, index))
   })
@@ -340,6 +377,8 @@ export function createAssistantFixture(path: string): AssistantFixture {
       classify(transactionId, employer.id, INCOME_CATEGORY_ID, 'fixed', 'essential')
     } else if (row.description === 'OMA TILISIIRTO VUOKRA') {
       classify(transactionId, undefined, ownTransferCategory.id, 'fixed', 'unspecified')
+    } else if (row.description === 'SYNTHELIA STREAMING MONTHLY') {
+      classify(transactionId, synthelia.id, ENTERTAINMENT_CATEGORY_ID, 'fixed', 'discretionary')
     }
   }
 
@@ -350,6 +389,24 @@ export function createAssistantFixture(path: string): AssistantFixture {
     throw new Error('Synthetic fixture failed to detect a Streamly recurring series.')
   }
   recurring.confirm(streamlySeries.id, 'subscription')
+
+  // The same synthetic obligation is detected twice: once through the confirmed
+  // merchant and once through the raw description. Both are confirmed so the
+  // duplicate ambiguity is observable, and neither series is merged.
+  const syntheliaMerchantSeries = recurring
+    .list()
+    .find((series) => series.merchantId === synthelia.id)
+  const syntheliaDescriptionSeries = recurring.list().find((series) => {
+    if (series.matchingBasis !== 'description') return false
+    return recurring
+      .get(series.id)
+      .occurrences.every((occurrence) => occurrence.description === 'SYNTHELIA STREAMING')
+  })
+  if (!syntheliaMerchantSeries || !syntheliaDescriptionSeries) {
+    throw new Error('Synthetic fixture failed to detect the Synthelia recurring series pair.')
+  }
+  recurring.confirm(syntheliaMerchantSeries.id, 'subscription')
+  recurring.confirm(syntheliaDescriptionSeries.id, 'subscription')
 
   return {
     database,
@@ -365,6 +422,8 @@ export function createAssistantFixture(path: string): AssistantFixture {
     transactionIds,
     settlementTransactionId,
     streamlySeriesId: streamlySeries.id,
+    syntheliaMerchantSeriesId: syntheliaMerchantSeries.id,
+    syntheliaDescriptionSeriesId: syntheliaDescriptionSeries.id,
     close: () => database.close()
   }
 }

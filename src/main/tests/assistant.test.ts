@@ -7,6 +7,7 @@ import { assistantFixtureExpectations, createAssistantFixture } from '../assista
 import { AssistantToolRegistry, type AssistantToolResult } from '../assistant/tools'
 import { AssistantSession } from '../assistant/session'
 import { OllamaAssistantModel } from '../assistant/ollama'
+import { localIsoDate } from '../assistant/periods'
 import { AssistantModelNotVerifiedError } from '../assistant/errors'
 import { MerchantAliasRepository } from '../storage/categorisation'
 import type { AgentModel, AssistantToolCall, ModelMessage, ModelTurn } from '../assistant/model'
@@ -200,10 +201,11 @@ describe('assistant tools', () => {
       recurrenceType: string
       typicalAmountCents: number
     }[]
-    expect(series).toHaveLength(1)
-    expect(series[0].seriesId).toBe(fixture.streamlySeriesId)
-    expect(series[0].recurrenceType).toBe('subscription')
-    expect(series[0].typicalAmountCents).toBe(assistantFixtureExpectations.streamlyMonthlyCents)
+    expect(series).toHaveLength(3)
+    const streamly = series.find((candidate) => candidate.seriesId === fixture.streamlySeriesId)
+    expect(streamly).toBeDefined()
+    expect(streamly?.recurrenceType).toBe('subscription')
+    expect(streamly?.typicalAmountCents).toBe(assistantFixtureExpectations.streamlyMonthlyCents)
 
     const detail = registry.execute('get_recurring_series', {
       seriesId: fixture.streamlySeriesId
@@ -212,6 +214,155 @@ describe('assistant tools', () => {
     const occurrences = detailData.occurrences as { amountCents: number }[]
     expect(occurrences).toHaveLength(3)
     expect(occurrences.every((occurrence) => occurrence.amountCents === -999)).toBe(true)
+  })
+
+  it('ranks the largest transactions deterministically over the full committed set', () => {
+    const result = registry.execute('rank_transactions', {
+      period: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
+      limit: 5
+    })
+    const data = okData(result)
+    // November has nine ranked movements: eight expenses plus the refund.
+    // The pending purchase and the reconciled card settlement stay excluded.
+    expect(data.rankedTotal).toBe(9)
+    const items = data.items as {
+      rank: number
+      transactionDate: string
+      originalDescription: string
+      amountCents: number
+      spendingCents: number
+    }[]
+    expect(items).toHaveLength(5)
+    expect(items[0].spendingCents).toBe(12450)
+    expect(items[0].transactionDate).toBe('2026-11-09')
+    expect(items.some((item) => item.originalDescription === 'CARD SETTLEMENT')).toBe(false)
+    expect(items.some((item) => item.originalDescription.includes('PENDING'))).toBe(false)
+
+    const october = registry.execute('rank_transactions', {
+      period: { dateFrom: '2026-10-01', dateTo: '2026-10-31' }
+    })
+    const octoberData = okData(october)
+    // Own transfers and income are excluded from the ranking.
+    expect(octoberData.rankedTotal).toBe(3)
+    const octoberItems = octoberData.items as { spendingCents: number }[]
+    expect(octoberItems[0].spendingCents).toBe(8550)
+
+    const empty = registry.execute('rank_transactions', {
+      period: { dateFrom: '2024-01-01', dateTo: '2024-12-31' }
+    })
+    expect(empty.status === 'ok' && empty.empty).toBe(true)
+    expect(okData(empty).rankedTotal).toBe(0)
+  })
+
+  it('analyzes recurring expenses with annualization and duplicate ambiguity', () => {
+    const result = registry.execute('analyze_recurring_expenses', {})
+    const data = okData(result)
+    const series = data.series as {
+      seriesId: string
+      activity: string
+      variableAmounts: boolean
+      annualizedEstimateCents: number | null
+      actualHistoricalSpendCents: number
+      potentialDuplicates: { seriesId: string; basis: string }[]
+    }[]
+    expect(series).toHaveLength(3)
+
+    const streamly = series.find((candidate) => candidate.seriesId === fixture.streamlySeriesId)
+    expect(streamly).toBeDefined()
+    expect(['active', 'historical']).toContain(streamly?.activity)
+    expect(streamly?.variableAmounts).toBe(false)
+    expect(streamly?.annualizedEstimateCents).toBe(
+      assistantFixtureExpectations.streamlyAnnualizedCents
+    )
+    expect(streamly?.actualHistoricalSpendCents).toBe(
+      assistantFixtureExpectations.streamlyHistoricalSpendCents
+    )
+
+    const merchant = series.find(
+      (candidate) => candidate.seriesId === fixture.syntheliaMerchantSeriesId
+    )
+    expect(merchant).toBeDefined()
+    expect(merchant?.annualizedEstimateCents).toBe(
+      assistantFixtureExpectations.syntheliaMerchantAnnualizedCents
+    )
+    expect(merchant?.actualHistoricalSpendCents).toBe(
+      assistantFixtureExpectations.syntheliaMerchantHistoricalSpendCents
+    )
+    expect(merchant?.potentialDuplicates).toHaveLength(1)
+    expect(merchant?.potentialDuplicates[0].seriesId).toBe(fixture.syntheliaDescriptionSeriesId)
+    expect(merchant?.potentialDuplicates[0].basis).toBe('same_normalized_name')
+
+    const description = series.find(
+      (candidate) => candidate.seriesId === fixture.syntheliaDescriptionSeriesId
+    )
+    expect(description).toBeDefined()
+    expect(description?.variableAmounts).toBe(true)
+    expect(description?.annualizedEstimateCents).toBe(
+      assistantFixtureExpectations.syntheliaDescriptionAnnualizedCents
+    )
+    expect(description?.actualHistoricalSpendCents).toBe(
+      assistantFixtureExpectations.syntheliaDescriptionHistoricalSpendCents
+    )
+    expect(description?.potentialDuplicates).toHaveLength(1)
+    expect(description?.potentialDuplicates[0].seriesId).toBe(fixture.syntheliaMerchantSeriesId)
+
+    const single = registry.execute('analyze_recurring_expenses', {
+      seriesId: fixture.streamlySeriesId
+    })
+    expect(okData(single).series).toHaveLength(1)
+
+    const candidates = registry.execute('list_recurring_series', { status: 'candidate' })
+    const candidateSeries = (okData(candidates).series as { seriesId: string }[])[0]
+    expect(candidateSeries).toBeDefined()
+    const unconfirmed = registry.execute('analyze_recurring_expenses', {
+      seriesId: candidateSeries.seriesId
+    })
+    expect(unconfirmed.status === 'error' && unconfirmed.code).toBe('NOT_CONFIRMED')
+    const missing = registry.execute('analyze_recurring_expenses', {
+      seriesId: '11111111-1111-4111-8111-000000000098'
+    })
+    expect(missing.status === 'error' && missing.code).toBe('NOT_FOUND')
+  })
+
+  it('reports period coverage for full, past and current months', () => {
+    const october = registry.execute('summarize_finances', {
+      period: { dateFrom: '2026-10-01', dateTo: '2026-10-31' }
+    })
+    const octoberCoverage = okData(october).coverage as {
+      isFullCalendarMonth: boolean
+      includesToday: boolean
+      dataThroughDate: string | null
+      notes: string[]
+    }
+    expect(octoberCoverage.isFullCalendarMonth).toBe(true)
+    expect(octoberCoverage.includesToday).toBe(false)
+    expect(octoberCoverage.dataThroughDate).toBe('2026-10-25')
+
+    const today = localIsoDate(new Date())
+    const december = registry.execute('summarize_finances', {
+      period: { dateFrom: '2026-12-01', dateTo: '2026-12-31' }
+    })
+    const decemberCoverage = okData(december).coverage as {
+      isFullCalendarMonth: boolean
+      includesToday: boolean
+      dataThroughDate: string | null
+    }
+    expect(decemberCoverage.isFullCalendarMonth).toBe(true)
+    expect(decemberCoverage.includesToday).toBe(today >= '2026-12-01' && today <= '2026-12-31')
+    expect(decemberCoverage.dataThroughDate).toBe('2026-12-25')
+
+    const comparison = registry.execute('compare_periods', {
+      periodA: { dateFrom: '2026-10-01', dateTo: '2026-10-31' },
+      periodB: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
+      groupBy: 'category'
+    })
+    const comparisonData = okData(comparison)
+    expect((comparisonData.coverageA as { isFullCalendarMonth: boolean }).isFullCalendarMonth).toBe(
+      true
+    )
+    expect((comparisonData.coverageB as { isFullCalendarMonth: boolean }).isFullCalendarMonth).toBe(
+      true
+    )
   })
 
   it('reports unknown tools and invalid arguments as structured errors', () => {

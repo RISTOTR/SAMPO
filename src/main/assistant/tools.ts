@@ -1,6 +1,9 @@
 import type { Database } from 'better-sqlite3'
 import { z } from 'zod'
-import { DashboardAnalyticsService } from '../dashboard/dashboard-analytics-service'
+import {
+  DashboardAnalyticsService,
+  spendExpression
+} from '../dashboard/dashboard-analytics-service'
 import { TransactionRepository } from '../storage/transactions'
 import { TransactionLinkRepository } from '../storage/transaction-links'
 import {
@@ -14,6 +17,7 @@ import { normaliseMatchText } from '../categorisation/normalisation'
 import {
   assistantPeriodPresets,
   assertOrderedRange,
+  localIsoDate,
   type AssistantPeriodPreset,
   type PeriodReferenceInput
 } from './periods'
@@ -91,6 +95,7 @@ const periodReferenceJsonSchema = {
 }
 
 export class AssistantToolRegistry {
+  private readonly database: Database
   private readonly dashboard: DashboardAnalyticsService
   private readonly transactions: TransactionRepository
   private readonly transactionLinks: TransactionLinkRepository
@@ -102,6 +107,7 @@ export class AssistantToolRegistry {
   private readonly definitions: AssistantToolDefinition[]
 
   constructor(database: Database) {
+    this.database = database
     this.dashboard = new DashboardAnalyticsService(database)
     this.transactions = new TransactionRepository(database)
     this.transactionLinks = new TransactionLinkRepository(database)
@@ -117,7 +123,9 @@ export class AssistantToolRegistry {
       this.getTransactionDetailDefinition(),
       this.resolveMerchantDefinition(),
       this.listRecurringSeriesDefinition(),
-      this.getRecurringSeriesDefinition()
+      this.getRecurringSeriesDefinition(),
+      this.rankTransactionsDefinition(),
+      this.analyzeRecurringExpensesDefinition()
     ]
   }
 
@@ -220,6 +228,10 @@ export class AssistantToolRegistry {
               percentOfSpending: category.percentOfSpending
             })),
             dataQuality: dashboard.dataQuality,
+            coverage:
+              dashboard.period.dateFrom && dashboard.period.dateTo
+                ? periodCoverage(this.database, dashboard.period.dateFrom, dashboard.period.dateTo)
+                : null,
             limitations
           }
         }
@@ -273,7 +285,9 @@ export class AssistantToolRegistry {
           status: 'ok',
           data: {
             ...comparison,
-            note: 'Amounts are signed integer cents; differenceCents is periodB minus periodA.'
+            coverageA: periodCoverage(this.database, resolvedA.dateFrom, resolvedA.dateTo),
+            coverageB: periodCoverage(this.database, resolvedB.dateFrom, resolvedB.dateTo),
+            note: 'Amounts are signed integer cents; differenceCents is periodB minus periodA. Check the coverage fields before treating a period as a complete spending month.'
           }
         }
       }
@@ -643,6 +657,246 @@ export class AssistantToolRegistry {
     }
   }
 
+  private rankTransactionsDefinition(): AssistantToolDefinition {
+    return {
+      name: 'rank_transactions',
+      description:
+        'Deterministic top-N ranking of transactions by spending impact within one period, ordered over the full committed set by the database. Refunds reduce spending; own-account transfers, income and reconciled card settlements are excluded. Never rank or reorder transactions by amount yourself.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          period: {
+            ...periodReferenceJsonSchema,
+            description: 'Period preset or explicit ISO range. Defaults to latest_month.'
+          },
+          limit: {
+            type: 'number',
+            description: 'Number of ranked transactions, 1-25. Defaults to 10.'
+          }
+        }
+      },
+      inputSchema: z.strictObject({
+        period: periodReferenceSchema.optional(),
+        limit: z.number().int().min(1).max(25).default(10)
+      }),
+      execute: (args) => {
+        const input = args as { period?: PeriodReferenceInput; limit: number }
+        const reference = input.period ?? { preset: 'latest_month' }
+        const resolved = this.dashboard.resolvePeriodReference(toDashboardQuery(reference))
+        if (!resolved.dateFrom || !resolved.dateTo) {
+          return {
+            status: 'error',
+            code: 'PERIOD_UNRESOLVED',
+            message: 'The ranking period could not be resolved; there may be no imported data.'
+          }
+        }
+        const rows = this.database
+          .prepare(
+            `SELECT transactions.id AS id,
+                    transactions.transaction_date AS transactionDate,
+                    transactions.original_description AS originalDescription,
+                    transactions.amount_cents AS amountCents,
+                    transactions.transaction_type AS transactionType,
+                    (${spendExpression}) AS spendingCents,
+                    merchants.name AS merchantName,
+                    categories.name AS categoryName,
+                    parentCategories.name AS parentCategoryName
+             FROM transactions transactions
+             JOIN import_batches batches ON batches.id = transactions.import_batch_id
+             LEFT JOIN transaction_classifications classification
+               ON classification.transaction_id = transactions.id
+             LEFT JOIN merchants ON merchants.id = classification.merchant_id
+             LEFT JOIN categories ON categories.id = classification.category_id
+             LEFT JOIN categories parentCategories ON parentCategories.id = categories.parent_id
+             WHERE batches.status = 'committed'
+               AND transactions.is_pending = 0
+               AND transactions.transaction_date >= @dateFrom
+               AND transactions.transaction_date <= @dateTo
+               AND (${spendExpression}) != 0
+             ORDER BY spendingCents DESC, transactions.transaction_date ASC, transactions.id ASC
+             LIMIT @limit`
+          )
+          .all({ dateFrom: resolved.dateFrom, dateTo: resolved.dateTo, limit: input.limit }) as {
+          id: string
+          transactionDate: string
+          originalDescription: string
+          amountCents: number
+          transactionType: string
+          spendingCents: number
+          merchantName: string | null
+          categoryName: string | null
+          parentCategoryName: string | null
+        }[]
+        const total = this.database
+          .prepare(
+            `SELECT COUNT(*) AS count
+             FROM transactions transactions
+             JOIN import_batches batches ON batches.id = transactions.import_batch_id
+             WHERE batches.status = 'committed'
+               AND transactions.is_pending = 0
+               AND transactions.transaction_date >= @dateFrom
+               AND transactions.transaction_date <= @dateTo
+               AND (${spendExpression}) != 0`
+          )
+          .get({ dateFrom: resolved.dateFrom, dateTo: resolved.dateTo }) as { count: number }
+        const items = rows.map((row, index) => ({
+          rank: index + 1,
+          id: row.id,
+          transactionDate: row.transactionDate,
+          originalDescription: row.originalDescription,
+          amountCents: row.amountCents,
+          transactionType: row.transactionType,
+          spendingCents: row.spendingCents,
+          merchantName: row.merchantName ?? undefined,
+          categoryName: row.parentCategoryName
+            ? row.categoryName
+              ? row.parentCategoryName + ' / ' + row.categoryName
+              : row.parentCategoryName
+            : (row.categoryName ?? undefined)
+        }))
+        return {
+          status: 'ok',
+          empty: items.length === 0,
+          data: {
+            period: {
+              dateFrom: resolved.dateFrom,
+              dateTo: resolved.dateTo,
+              label: resolved.label
+            },
+            rankedTotal: total.count,
+            items,
+            coverage: periodCoverage(this.database, resolved.dateFrom, resolved.dateTo),
+            note: 'This is the complete authoritative ranking over the full committed set, not a sample. spendingCents is the dashboard spending impact of each transaction (positive for spending, negative for refunds); amountCents is the stored signed amount. Never re-rank or total these rows yourself.'
+          }
+        }
+      }
+    }
+  }
+
+  private analyzeRecurringExpensesDefinition(): AssistantToolDefinition {
+    return {
+      name: 'analyze_recurring_expenses',
+      description:
+        'Deterministic analysis of confirmed recurring series: active versus historical status, annualized estimate, actual historical spend, amount variability and potential duplicate series that may represent the same obligation. Duplicates are never counted as independent expenses and series are never merged automatically.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          seriesId: {
+            type: 'string',
+            description: 'Optional UUID of one series; omit to analyze all confirmed series.'
+          }
+        }
+      },
+      inputSchema: z.strictObject({ seriesId: z.string().uuid().optional() }),
+      execute: (args) => {
+        const input = args as { seriesId?: string }
+        const confirmed = this.recurring.list().filter((series) => series.status === 'confirmed')
+        const targets = input.seriesId
+          ? confirmed.filter((series) => series.id === input.seriesId)
+          : confirmed
+        if (input.seriesId && targets.length === 0) {
+          const candidate = this.recurring.list().find((series) => series.id === input.seriesId)
+          if (!candidate) {
+            return {
+              status: 'error',
+              code: 'NOT_FOUND',
+              message: 'Recurring series ' + input.seriesId + ' was not found.'
+            }
+          }
+          return {
+            status: 'error',
+            code: 'NOT_CONFIRMED',
+            message:
+              'Recurring series ' +
+              candidate.canonicalDescription +
+              ' is not confirmed; only confirmed series are analyzed.'
+          }
+        }
+        const today = localIsoDate(new Date())
+        const occurrencesPerYear: Record<string, number | null> = {
+          monthly: 12,
+          quarterly: 4,
+          yearly: 1,
+          irregular: null
+        }
+        const duplicatesBySeries = new Map<
+          string,
+          { seriesId: string; displayName: string; basis: string }[]
+        >()
+        for (const left of confirmed) {
+          for (const right of confirmed) {
+            if (left.id === right.id || left.cadence !== right.cadence) continue
+            const leftName = normaliseMatchText(left.canonicalDescription)
+            const rightName = normaliseMatchText(right.canonicalDescription)
+            const basis =
+              leftName === rightName
+                ? 'same_normalized_name'
+                : leftName.includes(rightName) || rightName.includes(leftName)
+                  ? 'name_containment'
+                  : undefined
+            if (!basis) continue
+            const existing = duplicatesBySeries.get(left.id) ?? []
+            existing.push({
+              seriesId: right.id,
+              displayName: right.canonicalDescription,
+              basis
+            })
+            duplicatesBySeries.set(left.id, existing)
+          }
+        }
+        const series = targets.map((target) => {
+          const detail = this.recurring.get(target.id)
+          const actualHistoricalSpendCents = detail.occurrences.reduce(
+            (sum, occurrence) => sum + occurrence.amountCents,
+            0
+          )
+          const perYear = occurrencesPerYear[target.cadence] ?? null
+          const lastSeenDays = daysBetweenIso(target.lastSeen, today)
+          return {
+            seriesId: target.id,
+            displayName: target.canonicalDescription,
+            recurrenceType: target.recurrenceType,
+            cadence: target.cadence,
+            status: target.status,
+            activity: lastSeenDays !== undefined && lastSeenDays <= 45 ? 'active' : 'historical',
+            firstSeen: target.firstSeen,
+            lastSeen: target.lastSeen,
+            occurrenceCount: target.occurrenceCount,
+            typicalAmountCents: target.typicalAmountCents,
+            minAmountCents: target.minAmountCents,
+            maxAmountCents: target.maxAmountCents,
+            variableAmounts: target.amountVariabilityBasisPoints >= 500,
+            annualizedEstimateCents:
+              perYear === null ? null : -(target.typicalAmountCents * perYear),
+            annualizationBasis:
+              perYear === null
+                ? 'irregular cadence: annualization unknown'
+                : 'typical amount repeated ' + String(perYear) + ' times per year',
+            actualHistoricalSpendCents,
+            potentialDuplicates: duplicatesBySeries.get(target.id) ?? []
+          }
+        })
+        return {
+          status: 'ok',
+          empty: series.length === 0,
+          data: {
+            asOfDate: today,
+            series,
+            limitations: [
+              'Active versus historical status is based on the last seen date: a series last seen within 45 days of today is active.',
+              'Annualized estimates assume the typical amount repeats at the cadence; irregular cadences cannot be annualized.',
+              'Actual historical spend is the deterministic sum of recorded occurrences, not a projection.',
+              'Duplicate detection is heuristic. Series that may be the same obligation under different names must be confirmed by the owner before being counted as independent expenses.',
+              'Recurring series are never merged automatically.'
+            ]
+          }
+        }
+      }
+    }
+  }
+
   private merchantNameOrNull(merchantId: string): string | undefined {
     try {
       return this.merchants.findById(merchantId).name
@@ -714,4 +968,59 @@ function aliasRankOf(alias: MerchantAlias): number {
   const kindRank =
     alias.matchKind === 'exact' ? 3000 : alias.matchKind === 'starts_with' ? 2000 : 1000
   return kindRank + alias.priority
+}
+
+type PeriodCoverage = {
+  isFullCalendarMonth: boolean
+  includesToday: boolean
+  dataThroughDate: string | null
+  notes: string[]
+}
+
+function monthEndOf(isoDate: string): string {
+  const year = Number(isoDate.slice(0, 4))
+  const month = Number(isoDate.slice(5, 7))
+  const lastDay = String(new Date(Date.UTC(year, month, 0)).getUTCDate()).padStart(2, '0')
+  return isoDate.slice(0, 8) + lastDay
+}
+
+function periodCoverage(database: Database, dateFrom: string, dateTo: string): PeriodCoverage {
+  const today = localIsoDate(new Date())
+  const isFullCalendarMonth =
+    dateFrom === dateFrom.slice(0, 8) + '01' && dateTo === monthEndOf(dateFrom)
+  const includesToday = dateFrom <= today && today <= dateTo
+  const row = database
+    .prepare(
+      `SELECT max(transactions.transaction_date) AS dataThroughDate
+       FROM transactions transactions
+       JOIN import_batches batches ON batches.id = transactions.import_batch_id
+       WHERE batches.status = 'committed'
+         AND transactions.is_pending = 0
+         AND transactions.transaction_date >= @dateFrom
+         AND transactions.transaction_date <= @dateTo`
+    )
+    .get({ dateFrom, dateTo }) as { dataThroughDate: string | null } | undefined
+  const dataThroughDate = row?.dataThroughDate ?? null
+  const notes: string[] = []
+  if (!isFullCalendarMonth) {
+    notes.push('The period is not a full calendar month.')
+  }
+  if (includesToday) {
+    notes.push(
+      'The period includes today and has not ended yet; do not treat it as a complete spending month.'
+    )
+  }
+  if (dataThroughDate && dataThroughDate < dateTo) {
+    notes.push(
+      'Imported data ends on ' + dataThroughDate + '; recent transactions may not be imported yet.'
+    )
+  }
+  return { isFullCalendarMonth, includesToday, dataThroughDate, notes }
+}
+
+function daysBetweenIso(from: string, to: string): number | undefined {
+  const fromTime = Date.parse(from + 'T00:00:00.000Z')
+  const toTime = Date.parse(to + 'T00:00:00.000Z')
+  if (Number.isNaN(fromTime) || Number.isNaN(toTime)) return undefined
+  return Math.round((toTime - fromTime) / 86_400_000)
 }

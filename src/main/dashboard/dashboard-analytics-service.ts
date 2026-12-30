@@ -52,7 +52,7 @@ type TrendRow = {
 }
 
 // Classification enrichment controls reporting without rewriting imported transaction facts.
-const ownTransferPredicate = `EXISTS (
+export const ownTransferPredicate = `EXISTS (
   SELECT 1 FROM transaction_classifications report_classification
   JOIN categories report_category ON report_category.id = report_classification.category_id
   LEFT JOIN categories report_parent ON report_parent.id = report_category.parent_id
@@ -63,7 +63,7 @@ const ownTransferPredicate = `EXISTS (
       OR lower(trim(report_parent.name)) = 'oma tilisiirto')
 )`
 
-const incomeCategoryPredicate = `EXISTS (
+export const incomeCategoryPredicate = `EXISTS (
   SELECT 1 FROM transaction_classifications report_classification
   JOIN categories report_category ON report_category.id = report_classification.category_id
   LEFT JOIN categories report_parent ON report_parent.id = report_category.parent_id
@@ -73,7 +73,7 @@ const incomeCategoryPredicate = `EXISTS (
     AND (report_category.key = 'income' OR report_parent.key = 'income')
 ) AND NOT (${ownTransferPredicate})`
 
-const spendExpression = `
+export const spendExpression = `
   CASE
     WHEN (${ownTransferPredicate}) OR (${incomeCategoryPredicate}) THEN 0
     WHEN transactions.transaction_type = 'expense' THEN -transactions.amount_cents
