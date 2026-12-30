@@ -6,8 +6,10 @@ merchants, refunds, transfers and recurring payments, and it does so without eve
 letting a model perform authoritative financial calculations.
 
 This milestone ships the assistant core, a local inference boundary and a
-reproducible development launcher over a synthetic fixture database. There is no
-renderer surface and no production activation yet.
+reproducible development launcher. The launcher runs over a synthetic fixture
+database by default and can additionally run over the real Sampo database in an
+explicitly selected, read-only supervised mode. There is no renderer surface and
+no production activation yet.
 
 ## Architecture
 
@@ -39,8 +41,18 @@ main-process responsibility model:
 - `fixture.ts` — synthetic fixture database with hand-computed expectations, used
   by tests and the launcher. It opens an explicit path directly and never imports
   the Electron-bound application database module.
-- `launcher.ts` / `live-evaluation.ts` — development entry points bundled by
-  `scripts/assistant/launch.mjs`.
+- `real-data.ts` — real-database access for the supervised mode. It mirrors the
+  application database configuration without importing the Electron-bound module,
+  opens the database read-only (no migrations, no writes) and falls back to a
+  transactionally consistent snapshot copy in a temporary directory when the live
+  database cannot be opened read-only. The snapshot is removed when the handle
+  closes; the live database is never opened for writing.
+- `real-evaluation.ts` — real-data evaluation conversations. Prompts and
+  authoritative expectations are derived from the existing dashboard, recurring
+  and classification services at runtime; checks compare the model's answer
+  against those deterministic calculations and report only generic failures.
+- `launcher.ts` / `live-evaluation.ts` / `real-evaluation.ts` — development entry
+  points bundled by `scripts/assistant/launch.mjs`.
 
 ### Conversational outcomes
 
@@ -114,21 +126,33 @@ Semantic rules preserved by the tools:
 ## Development launcher
 
 ```bash
-npm run ask:sampo            # interactive REPL over the synthetic fixture
-npm run ask:sampo -- --help  # options
-npm run assistant:evaluate   # live evaluation suite against synthetic data
+npm run ask:sampo                          # interactive REPL over the synthetic fixture
+npm run ask:sampo -- --real-data           # interactive REPL over the real database (read-only)
+npm run ask:sampo -- --help                # options
+npm run assistant:evaluate                 # live evaluation suite against synthetic data
+npm run assistant:evaluate:real            # live evaluation suite against the real database
 ```
 
-Options: `--db <path>`, `--endpoint <url>` (default
+Options: `--real-data`, `--db <path>`, `--endpoint <url>` (default
 `http://127.0.0.1:11434`), `--model <name>` (default `qwen4:35b-a3b`),
 `--think` (enable model thinking output; off by default). Inside the REPL:
 `/reset`, `/quit`, `/exit`.
 
-The launcher recreates a synthetic fixture database (default
+Synthetic mode (the default) recreates a synthetic fixture database (default
 `$TMPDIR/sampo-assistant-fixture.sqlite3`), verifies the local model route, and
 fails closed when Ollama or the approved model is unavailable. It refuses the real
-Sampo database path by name. The native module must match the running Node version;
-if it does not, run `npm run rebuild:native:node` first.
+Sampo database path by name.
+
+Real-data mode (`--real-data`) opens the real Sampo database read-only through
+the existing dashboard, recurring and classification services. The database path
+defaults to the application database (the `SAMPO_DATABASE_PATH` development
+override is honoured first) and can be set explicitly with `--db <path>`. No
+migrations run and nothing is written; if the live database cannot be opened
+read-only, a transactionally consistent snapshot is used instead and removed on
+close. The launcher prints a disclosure: real data, read-only, local inference
+only, nothing persisted, and incomplete own-account transfer detection. The
+native module must match the running Node version; if it does not, run
+`npm run rebuild:native:node` first.
 
 ## Evaluation
 
@@ -171,10 +195,22 @@ reported promptly. Average latency was 4.3 seconds per prompt. The round
 budget stayed at six rounds; the evaluation did not demonstrate a need for
 more.
 
+The real-data evaluation (`real-evaluation.ts`) derives its conversations and
+authoritative expectations from the existing services at runtime: monthly
+spending and income, the category with the largest absolute change between the
+previous and latest imported months, confirmed subscriptions or recurring
+payments, the month with the largest refunds, an unidentified merchant behind a
+raw statement description, a grounded two-turn follow-up, a period-less
+comparison that must be clarified, a vague recency question and a gap month with
+no imported data. Conversations without representative data are skipped with an
+explicit reason. Answers are checked against the deterministic calculations, and
+output reports only aggregate results: prompt and answer text, tool arguments
+and financial records are never printed or persisted.
+
 ## Limitations and boundaries
 
-- Synthetic data only. The real financial database is not accessed by this
-  milestone.
+- Synthetic data is the default. The real database is accessed only through the
+  explicitly selected read-only supervised mode.
 - No renderer integration, no IPC surface, no production activation.
 - No AI-Core MCP knowledge integration yet; the module boundary keeps room for it.
 - No cross-application communication with Tapio.
@@ -186,9 +222,11 @@ more.
 ## Project state
 
 Phase A and Phase B were combined into one authorized milestone: assistant
-contracts plus a working local conversational development launcher. Deterministic
-calculations, categorization rules, dashboard behavior and the existing AI
-classification functionality are preserved. Future requirements — cross-application
-queries, combined Spanish and Finnish accounts, shared trip groupings, persistent
-confirmations and public internet research with local calculations — remain
-unimplemented by design.
+contracts plus a working local conversational development launcher. The
+supervised real-data milestone extends the launcher with an explicitly selected,
+read-only real-database mode while keeping synthetic mode the default.
+Deterministic calculations, categorization rules, dashboard behavior and the
+existing AI classification functionality are preserved. Future requirements —
+cross-application queries, combined Spanish and Finnish accounts, shared trip
+groupings, persistent confirmations and public internet research with local
+calculations — remain unimplemented by design.

@@ -6,12 +6,14 @@ import { AssistantToolRegistry } from './tools'
 import { AssistantSession } from './session'
 import { createAssistantFixture } from './fixture'
 import { localIsoDate } from './periods'
+import { openRealDatabaseReadOnly, resolveApplicationDatabasePath } from './real-data'
 
 export type LauncherOptions = {
   dbPath?: string
   endpoint?: string
   model?: string
   think?: boolean
+  realData?: boolean
   help?: boolean
 }
 
@@ -30,6 +32,8 @@ export function parseLauncherArgs(args: string[]): LauncherOptions {
       index += 1
     } else if (arg === '--think') {
       options.think = true
+    } else if (arg === '--real-data') {
+      options.realData = true
     } else if (arg === '--help') {
       options.help = true
     } else {
@@ -43,10 +47,15 @@ export function launcherUsage(): string {
   return [
     'Ask Sampo development launcher',
     '',
-    'Usage: npm run ask:sampo [-- --db <path> --endpoint <url> --model <name> --think]',
+    'Usage: npm run ask:sampo [-- --real-data --db <path> --endpoint <url> --model <name> --think]',
     '',
-    '  --db <path>      Synthetic fixture database path. The file is recreated from',
-    '                   synthetic data; it is never the real Sampo database.',
+    '  --real-data        Use the real Sampo database, opened read-only.',
+    '                     Synthetic fixture mode remains the default.',
+    '  --db <path>        Synthetic mode: fixture database path; the file is',
+    '                     recreated from synthetic data and the real Sampo',
+    '                     database path is refused by name. Real-data mode: an',
+    '                     explicit real database path; the application database',
+    '                     is used when omitted.',
     '  --endpoint <url> Ollama endpoint (default ' + defaultOllamaEndpoint + ').',
     '  --model <name>   Local model (default ' + assistantModelName + ').',
     '  --think           Enable model thinking output (off by default).',
@@ -69,7 +78,10 @@ export async function runAssistantLauncher(argv: string[]): Promise<number> {
     console.log(launcherUsage())
     return 0
   }
+  return options.realData ? runRealDataLauncher(options) : runSyntheticLauncher(options)
+}
 
+async function runSyntheticLauncher(options: LauncherOptions): Promise<number> {
   const fixturePath = resolveFixturePath(options, 'sampo-assistant-fixture.sqlite3')
   const fixture = createAssistantFixture(fixturePath)
   const model = new OllamaAssistantModel({
@@ -101,6 +113,70 @@ export async function runAssistantLauncher(argv: string[]): Promise<number> {
   console.log('Model: ' + model.modelName + ' at ' + (options.endpoint ?? defaultOllamaEndpoint))
   console.log('Commands: /reset, /quit, /exit.')
 
+  try {
+    await runConversationLoop(session)
+  } finally {
+    fixture.close()
+  }
+  return 0
+}
+
+async function runRealDataLauncher(options: LauncherOptions): Promise<number> {
+  let handle
+  try {
+    handle = openRealDatabaseReadOnly(options.dbPath ?? resolveApplicationDatabasePath())
+  } catch (error) {
+    console.error(
+      'Could not open the real database: ' +
+        (error instanceof Error ? error.message : String(error))
+    )
+    return 1
+  }
+  const model = new OllamaAssistantModel({
+    endpoint: options.endpoint,
+    model: options.model,
+    think: options.think
+  })
+
+  try {
+    await model.verifyRoute()
+  } catch (error) {
+    handle.close()
+    console.error(
+      'Local model verification failed: ' + (error instanceof Error ? error.message : String(error))
+    )
+    console.error('Start Ollama and make sure the approved model is available, then try again.')
+    return 1
+  }
+
+  const registry = new AssistantToolRegistry(handle.database)
+  const session = new AssistantSession({
+    model,
+    registry,
+    periodContext: { today: localIsoDate(new Date()) }
+  })
+
+  console.log('Ask Sampo development launcher - REAL DATA MODE (read-only).')
+  console.log(
+    'Database: ' +
+      handle.path +
+      (handle.snapshot ? ' (via a transactionally consistent snapshot)' : '')
+  )
+  console.log('The database is opened read-only; no migrations run and nothing is written.')
+  console.log('Inference is local only; no conversation content is persisted.')
+  console.log('Own-account transfer detection is incomplete and is disclosed in answers.')
+  console.log('Model: ' + model.modelName + ' at ' + (options.endpoint ?? defaultOllamaEndpoint))
+  console.log('Commands: /reset, /quit, /exit.')
+
+  try {
+    await runConversationLoop(session)
+  } finally {
+    handle.close()
+  }
+  return 0
+}
+
+async function runConversationLoop(session: AssistantSession): Promise<void> {
   const readline = createInterface({ input: stdin, output: stdout })
   try {
     for (;;) {
@@ -142,7 +218,5 @@ export async function runAssistantLauncher(argv: string[]): Promise<number> {
     }
   } finally {
     readline.close()
-    fixture.close()
   }
-  return 0
 }

@@ -4,15 +4,20 @@ import { fileURLToPath } from 'node:url'
 
 const projectRoot = join(fileURLToPath(import.meta.url), '..', '..', '..')
 const evalMode = process.argv.includes('--eval')
-const forwardedArgs = process.argv.slice(2).filter((arg) => arg !== '--eval')
-const entryPoint = evalMode
-  ? join(projectRoot, 'src', 'main', 'assistant', 'live-evaluation.ts')
-  : join(projectRoot, 'src', 'main', 'assistant', 'launcher.ts')
+const evalRealMode = process.argv.includes('--eval-real')
+const forwardedArgs = process.argv
+  .slice(2)
+  .filter((arg) => arg !== '--eval' && arg !== '--eval-real')
+const entryPoint = evalRealMode
+  ? join(projectRoot, 'src', 'main', 'assistant', 'real-evaluation.ts')
+  : evalMode
+    ? join(projectRoot, 'src', 'main', 'assistant', 'live-evaluation.ts')
+    : join(projectRoot, 'src', 'main', 'assistant', 'launcher.ts')
 const outfile = join(
   projectRoot,
   'out',
   'assistant',
-  evalMode ? 'live-evaluation.mjs' : 'launcher.mjs'
+  evalRealMode ? 'real-evaluation.mjs' : evalMode ? 'live-evaluation.mjs' : 'launcher.mjs'
 )
 
 try {
@@ -35,5 +40,9 @@ await build({
 })
 
 const module = await import(outfile)
-const entry = evalMode ? module.runLiveEvaluation : module.runAssistantLauncher
+const entry = evalRealMode
+  ? module.runRealDataEvaluation
+  : evalMode
+    ? module.runLiveEvaluation
+    : module.runAssistantLauncher
 process.exitCode = await entry(forwardedArgs)
