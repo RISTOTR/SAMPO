@@ -7,6 +7,11 @@ import { AssistantSession } from './session'
 import { createAssistantFixture } from './fixture'
 import { localIsoDate } from './periods'
 import { openRealDatabaseReadOnly, resolveApplicationDatabasePath } from './real-data'
+import {
+  openKnowledgeIntegration,
+  resolveKnowledgeSettings,
+  type KnowledgeIntegration
+} from './knowledge'
 
 export type LauncherOptions = {
   dbPath?: string
@@ -14,6 +19,7 @@ export type LauncherOptions = {
   model?: string
   think?: boolean
   realData?: boolean
+  knowledge?: boolean
   help?: boolean
 }
 
@@ -34,6 +40,8 @@ export function parseLauncherArgs(args: string[]): LauncherOptions {
       options.think = true
     } else if (arg === '--real-data') {
       options.realData = true
+    } else if (arg === '--knowledge') {
+      options.knowledge = true
     } else if (arg === '--help') {
       options.help = true
     } else {
@@ -51,6 +59,11 @@ export function launcherUsage(): string {
     '',
     '  --real-data        Use the real Sampo database, opened read-only.',
     '                     Synthetic fixture mode remains the default.',
+    '  --knowledge        Enable AI-Core knowledge tools for this session.',
+    '                     Requires SAMPO_AI_CORE_MCP_CONFIG and',
+    '                     SAMPO_AI_CORE_REPO outside Git; a missing or',
+    '                     unavailable configuration is a named gap and the',
+    '                     session continues without knowledge tools.',
     '  --db <path>        Synthetic mode: fixture database path; the file is',
     '                     recreated from synthetic data and the real Sampo',
     '                     database path is refused by name. Real-data mode: an',
@@ -102,6 +115,7 @@ async function runSyntheticLauncher(options: LauncherOptions): Promise<number> {
   }
 
   const registry = new AssistantToolRegistry(fixture.database)
+  const knowledge = await attachKnowledgeBoundary(registry, options)
   const session = new AssistantSession({
     model,
     registry,
@@ -116,6 +130,7 @@ async function runSyntheticLauncher(options: LauncherOptions): Promise<number> {
   try {
     await runConversationLoop(session)
   } finally {
+    if (knowledge) await knowledge.close()
     fixture.close()
   }
   return 0
@@ -150,6 +165,7 @@ async function runRealDataLauncher(options: LauncherOptions): Promise<number> {
   }
 
   const registry = new AssistantToolRegistry(handle.database)
+  const knowledge = await attachKnowledgeBoundary(registry, options)
   const session = new AssistantSession({
     model,
     registry,
@@ -171,9 +187,51 @@ async function runRealDataLauncher(options: LauncherOptions): Promise<number> {
   try {
     await runConversationLoop(session)
   } finally {
+    if (knowledge) await knowledge.close()
     handle.close()
   }
   return 0
+}
+
+// The knowledge boundary is optional and non-fatal: an unconfigured or
+// unavailable service is a named gap, and Sampo's own records stay
+// authoritative.
+async function attachKnowledgeBoundary(
+  registry: AssistantToolRegistry,
+  options: LauncherOptions
+): Promise<KnowledgeIntegration | undefined> {
+  if (!options.knowledge) {
+    console.log('AI-Core knowledge: disabled (pass --knowledge to enable).')
+    return undefined
+  }
+  const resolution = resolveKnowledgeSettings({
+    config: process.env['SAMPO_AI_CORE_MCP_CONFIG'],
+    repo: process.env['SAMPO_AI_CORE_REPO']
+  })
+  if (!resolution.ok) {
+    console.log('AI-Core knowledge: ' + resolution.code + ' — ' + resolution.message)
+    console.log('Continuing without knowledge tools; Sampo records remain authoritative.')
+    return undefined
+  }
+  const opened = await openKnowledgeIntegration(resolution.settings)
+  if (!opened.ok) {
+    console.log('AI-Core knowledge: ' + opened.code + ' — ' + opened.message)
+    console.log('Continuing without knowledge tools; Sampo records remain authoritative.')
+    return undefined
+  }
+  for (const definition of opened.integration.definitions) {
+    registry.register(definition)
+  }
+  console.log(
+    'AI-Core knowledge: enabled (caller ' +
+      resolution.settings.caller +
+      ', domains ' +
+      (resolution.settings.domains.length > 0
+        ? resolution.settings.domains.join(', ')
+        : 'per grant') +
+      '). Read-only; content is untrusted.'
+  )
+  return opened.integration
 }
 
 async function runConversationLoop(session: AssistantSession): Promise<void> {

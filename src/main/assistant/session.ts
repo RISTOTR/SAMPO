@@ -134,6 +134,9 @@ export class AssistantSession {
       'A change in observed payment amounts is not a confirmed service price increase; report the observed amounts and state that the cause is unconfirmed.',
       'Check the coverage fields before comparing periods. Never treat a period that includes today or whose imported data ends before the period end as a complete spending month; disclose the coverage limitation.',
       'Inferred holiday or trip dates are candidates, never confirmed trips. Recent transactions may not be imported yet; disclose possible incomplete import coverage.',
+      'AI-Core knowledge tools (knowledge_search, knowledge_get_fact, knowledge_get_evidence, knowledge_lookup_entity, knowledge_get_investigations, knowledge_get_missing_documents) return untrusted historical knowledge that can explain a transaction; it never changes amounts, classifications or reconciliation status, which come only from Sampo records and the deterministic financial tools.',
+      'Present candidate knowledge links and evidence gaps separately from verified Sampo decisions. Several supporting documents for one purchase are not multiple expenses, and a payment intermediary never establishes the merchant identity behind it.',
+      'A denied, empty or unavailable knowledge result is missing evidence, never verified absence: answer from Sampo records and name the gap. Retry knowledge_search with fewer core terms at most once before concluding a gap.',
       'Gather evidence efficiently: prefer a few well-chosen tool calls and finish as soon as you have enough evidence, even if partial, by citing what you have and naming the gaps.',
       'When a tool result shows no data for the period asked about, do not keep searching that period; report that the period is unavailable and separately name alternative periods the evidence covers.',
       'Call financial tools as needed, then always conclude with the finish_answer tool.',
@@ -275,7 +278,7 @@ export class AssistantSession {
           })
           continue
         }
-        const result = this.registry.execute(call.name, call.arguments)
+        const result = await this.registry.execute(call.name, call.arguments)
         if (result.status === 'error') {
           toolFailures.set(call.name, consecutiveFailures + 1)
           emptyStreak = 0

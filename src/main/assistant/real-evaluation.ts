@@ -11,6 +11,11 @@ import { localIsoDate } from './periods'
 import { defaultOllamaEndpoint, OllamaAssistantModel } from './ollama'
 import { parseLauncherArgs } from './launcher'
 import { openRealDatabaseReadOnly, resolveApplicationDatabasePath } from './real-data'
+import {
+  openKnowledgeIntegration,
+  resolveKnowledgeSettings,
+  type KnowledgeIntegration
+} from './knowledge'
 
 export type RealDataPrompt = {
   prompt: string
@@ -449,6 +454,89 @@ export function buildRealDataConversations(database: Database): RealDataConversa
   return conversations
 }
 
+// Knowledge conversations never assume evidence exists for transactions
+// that have not been imported; every outcome is acceptable and only
+// aggregate results are reported.
+export function buildKnowledgeConversations(knowledgeConfigured: boolean): RealDataConversation[] {
+  const skipReason = knowledgeConfigured
+    ? undefined
+    : 'AI-Core knowledge not configured (set SAMPO_AI_CORE_MCP_CONFIG and SAMPO_AI_CORE_REPO)'
+  return [
+    {
+      id: 'knowledge-merchant',
+      prompts: [
+        {
+          prompt:
+            'Check my historical knowledge: what do you know about my merchants and who I pay?',
+          acceptableOutcomes: [...assistantOutcomes],
+          ...(skipReason ? { skipReason } : {})
+        }
+      ]
+    },
+    {
+      id: 'knowledge-receipts',
+      prompts: [
+        {
+          prompt: 'Do I have receipts or invoices stored for my recent purchases?',
+          acceptableOutcomes: [...assistantOutcomes],
+          ...(skipReason ? { skipReason } : {})
+        }
+      ]
+    },
+    {
+      id: 'knowledge-missing-documents',
+      prompts: [
+        {
+          prompt: 'What supporting documents are missing for my recent purchases?',
+          acceptableOutcomes: [...assistantOutcomes],
+          ...(skipReason ? { skipReason } : {})
+        }
+      ]
+    },
+    {
+      id: 'knowledge-investigation',
+      prompts: [
+        {
+          prompt: 'Have I investigated any unidentified merchants before?',
+          acceptableOutcomes: [...assistantOutcomes],
+          ...(skipReason ? { skipReason } : {})
+        }
+      ]
+    },
+    {
+      id: 'knowledge-follow-up',
+      prompts: [
+        {
+          prompt: 'Check my historical knowledge: what do you know about my merchants?',
+          acceptableOutcomes: [...assistantOutcomes],
+          ...(skipReason ? { skipReason } : {})
+        },
+        {
+          prompt: 'What evidence supports that?',
+          acceptableOutcomes: [...assistantOutcomes],
+          ...(skipReason ? { skipReason } : {})
+        }
+      ]
+    }
+  ]
+}
+
+async function attachEvaluationKnowledge(
+  registry: AssistantToolRegistry
+): Promise<KnowledgeIntegration | undefined> {
+  const resolution = resolveKnowledgeSettings({
+    config: process.env['SAMPO_AI_CORE_MCP_CONFIG'],
+    repo: process.env['SAMPO_AI_CORE_REPO']
+  })
+  if (!resolution.ok) return undefined
+  const opened = await openKnowledgeIntegration(resolution.settings)
+  if (!opened.ok) return undefined
+  for (const definition of opened.integration.definitions) {
+    registry.register(definition)
+  }
+  return opened.integration
+}
+
 export type RealDataCheckResult = {
   outcome: AssistantOutcome
   finished: boolean
@@ -524,10 +612,19 @@ export async function runRealDataEvaluation(argv: string[]): Promise<number> {
   }
 
   const registry = new AssistantToolRegistry(handle.database)
-  const conversations = buildRealDataConversations(handle.database)
+  const knowledge = await attachEvaluationKnowledge(registry)
+  const conversations = [
+    ...buildRealDataConversations(handle.database),
+    ...buildKnowledgeConversations(knowledge !== undefined)
+  ]
   console.log('Ask Sampo real-data evaluation (read-only).')
   console.log('Database: ' + handle.path + (handle.snapshot ? ' (via a consistent snapshot)' : ''))
   console.log('Model: ' + model.modelName + ' at ' + (options.endpoint ?? defaultOllamaEndpoint))
+  console.log(
+    knowledge !== undefined
+      ? 'AI-Core knowledge: enabled (read-only, personal-finance scope).'
+      : 'AI-Core knowledge: not configured; knowledge conversations will be skipped.'
+  )
   console.log('Prompt and answer text are not printed; only aggregate results are reported.')
   console.log('')
 
@@ -590,6 +687,7 @@ export async function runRealDataEvaluation(argv: string[]): Promise<number> {
         's per prompt.'
     )
   }
+  if (knowledge) await knowledge.close()
   handle.close()
   return failed === 0 ? 0 : 1
 }

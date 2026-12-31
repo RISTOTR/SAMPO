@@ -5,11 +5,26 @@ import { localIsoDate } from './periods'
 import { resolveFixturePath } from './evaluation-paths'
 import { defaultOllamaEndpoint, OllamaAssistantModel } from './ollama'
 import { parseLauncherArgs } from './launcher'
+import { mkdtempSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import {
+  openKnowledgeIntegration,
+  resolveKnowledgeSettings,
+  type KnowledgeIntegration
+} from './knowledge'
+import {
+  createSyntheticKnowledgeFixture,
+  type SyntheticKnowledgeFixture
+} from './knowledge-fixture'
 
 export type EvaluationPrompt = {
   prompt: string
   expectedSubstrings: string[]
   acceptableOutcomes: AssistantOutcome[]
+  expectedGapSubstrings?: string[]
+  expectedTraceCode?: string
+  skipReason?: string
 }
 
 export type EvaluationConversation = {
@@ -183,6 +198,84 @@ export const evaluationConversations: EvaluationConversation[] = [
   }
 ]
 
+// Knowledge conversations run only when the AI-Core knowledge service is
+// configured outside Git; otherwise every prompt is skipped with a reason.
+// The synthetic knowledge fixture is entirely synthetic and lives in a
+// temporary directory; the real knowledge store is never touched.
+export const knowledgeEvaluationConversations: EvaluationConversation[] = [
+  {
+    id: 'knowledge-merchant-identity',
+    prompts: [
+      {
+        prompt: 'Check my historical knowledge: who is behind NORDPAY CHECKOUT?',
+        expectedSubstrings: ['Synthetic Mart'],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      }
+    ]
+  },
+  {
+    id: 'knowledge-receipt-documents',
+    prompts: [
+      {
+        // Two documents support one purchase; they are not two expenses.
+        prompt:
+          'Find the receipts and invoices for the Synthetic Mart purchase in December 2026. Do they represent one expense or two?',
+        expectedSubstrings: ['Synthetic Mart'],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      }
+    ]
+  },
+  {
+    id: 'knowledge-missing-document',
+    prompts: [
+      {
+        prompt: 'What documents are missing for the NORDPAY CHECKOUT payment?',
+        expectedSubstrings: ['NORDPAY'],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      }
+    ]
+  },
+  {
+    id: 'knowledge-investigation',
+    prompts: [
+      {
+        prompt: 'Have I investigated the NORDPAY CHECKOUT payment before? What was the outcome?',
+        expectedSubstrings: ['NORDPAY'],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      }
+    ]
+  },
+  {
+    id: 'knowledge-follow-up',
+    prompts: [
+      {
+        prompt: 'Check my historical knowledge: who is behind NORDPAY CHECKOUT?',
+        expectedSubstrings: ['Synthetic Mart'],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      },
+      {
+        prompt: 'Is that identity confirmed or still a candidate?',
+        expectedSubstrings: [],
+        acceptableOutcomes: ['ANSWERED', 'PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      }
+    ]
+  },
+  {
+    // Runs last: the fixture grant is revoked before this conversation, so
+    // the knowledge tools must refuse with a named gap instead of serving
+    // context obtained under the revoked grant.
+    id: 'knowledge-revocation',
+    prompts: [
+      {
+        prompt: 'Check my historical knowledge about Synthetic Mart.',
+        expectedSubstrings: [],
+        expectedTraceCode: 'KNOWLEDGE_ACCESS_DENIED',
+        acceptableOutcomes: ['PARTIAL', 'ALTERNATIVES', 'CLARIFICATION']
+      }
+    ]
+  }
+]
+
 export type EvaluationPromptResult = {
   id: string
   prompt: string
@@ -203,6 +296,7 @@ export function checkPromptResult(
     outcome: AssistantOutcome
     finished: boolean
     answer: string
+    gaps?: string[]
   }
 ): EvaluationPromptResult {
   const failures: string[] = []
@@ -214,6 +308,12 @@ export function checkPromptResult(
   for (const substring of expected.expectedSubstrings) {
     if (!lowered.includes(substring.toLocaleLowerCase('es-ES'))) {
       failures.push('missing expected evidence: ' + substring)
+    }
+  }
+  const gapText = (result.gaps ?? []).join('; ').toLocaleLowerCase('es-ES')
+  for (const substring of expected.expectedGapSubstrings ?? []) {
+    if (!gapText.includes(substring.toLocaleLowerCase('es-ES'))) {
+      failures.push('missing expected gap: ' + substring)
     }
   }
   return {
@@ -228,6 +328,42 @@ export function checkPromptResult(
     failures,
     answer: result.answer
   }
+}
+
+function knowledgeSkipReason(): string {
+  return 'AI-Core knowledge not configured (set SAMPO_AI_CORE_REPO to run the knowledge conversations)'
+}
+
+type EvaluationKnowledge = {
+  integration: KnowledgeIntegration
+  fixture: SyntheticKnowledgeFixture
+}
+
+// The synthetic knowledge fixture configures its own temporary store, so the
+// real knowledge store and the real Sampo database are never used here. The
+// repository environment variable gates the conversations; a service that
+// cannot start is a skip, never a fatal error.
+async function attachEvaluationKnowledge(
+  registry: AssistantToolRegistry
+): Promise<EvaluationKnowledge | undefined> {
+  const repo = (process.env['SAMPO_AI_CORE_REPO'] ?? '').trim()
+  if (!repo) return undefined
+  const directory = mkdtempSync(join(tmpdir(), 'sampo-knowledge-eval-'))
+  const fixture = createSyntheticKnowledgeFixture(directory)
+  const resolution = resolveKnowledgeSettings({ config: fixture.configPath, repo })
+  if (!resolution.ok) {
+    fixture.close()
+    return undefined
+  }
+  const opened = await openKnowledgeIntegration(resolution.settings)
+  if (!opened.ok) {
+    fixture.close()
+    return undefined
+  }
+  for (const definition of opened.integration.definitions) {
+    registry.register(definition)
+  }
+  return { integration: opened.integration, fixture }
 }
 
 export async function runLiveEvaluation(argv: string[]): Promise<number> {
@@ -256,13 +392,34 @@ export async function runLiveEvaluation(argv: string[]): Promise<number> {
   }
 
   const registry = new AssistantToolRegistry(fixture.database)
+  const knowledge = await attachEvaluationKnowledge(registry)
+  const knowledgeFixture = knowledge?.fixture
+  const conversations =
+    knowledge !== undefined
+      ? [...evaluationConversations, ...knowledgeEvaluationConversations]
+      : [
+          ...evaluationConversations,
+          ...knowledgeEvaluationConversations.map((conversation) => ({
+            ...conversation,
+            prompts: conversation.prompts.map((prompt) => ({
+              ...prompt,
+              skipReason: prompt.skipReason ?? knowledgeSkipReason()
+            }))
+          }))
+        ]
   const results: EvaluationPromptResult[] = []
+  let skipped = 0
   console.log('Ask Sampo live evaluation against synthetic data only.')
   console.log('Fixture database: ' + dbPath)
   console.log('Model: ' + model.modelName + ' at ' + (options.endpoint ?? defaultOllamaEndpoint))
+  console.log(
+    knowledge !== undefined
+      ? 'AI-Core knowledge: enabled against the synthetic knowledge fixture.'
+      : 'AI-Core knowledge: ' + knowledgeSkipReason()
+  )
   console.log('')
 
-  for (const conversation of evaluationConversations) {
+  for (const conversation of conversations) {
     const traceEvents: AssistantTraceEvent[] = []
     const session = new AssistantSession({
       model,
@@ -270,12 +427,27 @@ export async function runLiveEvaluation(argv: string[]): Promise<number> {
       periodContext: { today: localIsoDate(new Date()) },
       trace: (event) => traceEvents.push(event)
     })
+    if (conversation.id === 'knowledge-revocation' && knowledgeFixture) {
+      knowledgeFixture.revokeGrant()
+    }
     for (const prompt of conversation.prompts) {
       traceEvents.length = 0
+      if (prompt.skipReason) {
+        skipped += 1
+        console.log('[SKIP] ' + conversation.id + ' :: ' + prompt.skipReason)
+        continue
+      }
       const startedAt = Date.now()
       const answer = await session.ask(prompt.prompt)
       const latencyMs = Date.now() - startedAt
       const checked = checkPromptResult(conversation.id, prompt, answer)
+      if (
+        prompt.expectedTraceCode &&
+        !traceEvents.some((event) => event.code === prompt.expectedTraceCode)
+      ) {
+        checked.failures.push('expected trace code missing: ' + prompt.expectedTraceCode)
+        checked.passed = false
+      }
       checked.rounds = answer.rounds
       checked.toolCallCount = answer.toolCallCount
       checked.latencyMs = latencyMs
@@ -332,12 +504,16 @@ export async function runLiveEvaluation(argv: string[]): Promise<number> {
       passed +
       '/' +
       results.length +
-      ' evaluation prompts passed. Total latency: ' +
+      ' evaluation prompts passed' +
+      (skipped > 0 ? ', ' + skipped + ' skipped.' : '.') +
+      ' Total latency: ' +
       Math.round(totalLatencyMs / 100) / 10 +
       's, average: ' +
-      Math.round(totalLatencyMs / results.length / 100) / 10 +
+      (results.length > 0 ? Math.round(totalLatencyMs / results.length / 100) / 10 : 0) +
       's per prompt.'
   )
+  if (knowledge) await knowledge.integration.close()
+  if (knowledgeFixture) knowledgeFixture.close()
   fixture.close()
   return passed === results.length ? 0 : 1
 }

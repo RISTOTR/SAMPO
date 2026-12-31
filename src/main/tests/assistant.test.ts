@@ -77,8 +77,8 @@ describe('assistant tools', () => {
     rmSync(directory, { recursive: true, force: true })
   })
 
-  it('summarizes an explicit period with deterministic integer-cent totals', () => {
-    const result = registry.execute('summarize_finances', {
+  it('summarizes an explicit period with deterministic integer-cent totals', async () => {
+    const result = await registry.execute('summarize_finances', {
       period: { dateFrom: '2026-10-01', dateTo: '2026-10-31' }
     })
     const data = okData(result)
@@ -91,23 +91,23 @@ describe('assistant tools', () => {
     expect(String(data.limitations).toLowerCase()).toContain('transfer detection is incomplete')
   })
 
-  it('defaults the summary period to the latest imported month', () => {
-    const result = registry.execute('summarize_finances', {})
+  it('defaults the summary period to the latest imported month', async () => {
+    const result = await registry.execute('summarize_finances', {})
     const data = okData(result)
     expect(data.spendingCents).toBe(assistantFixtureExpectations.decemberSpendingCents)
     expect(JSON.stringify(data.period)).toContain('2026-12')
   })
 
-  it('rejects an unordered explicit period', () => {
-    const result = registry.execute('summarize_finances', {
+  it('rejects an unordered explicit period', async () => {
+    const result = await registry.execute('summarize_finances', {
       period: { dateFrom: '2026-12-31', dateTo: '2026-10-01' }
     })
     expect(result.status).toBe('error')
     expect(result.status === 'error' && result.code).toBe('TOOL_EXECUTION_FAILED')
   })
 
-  it('compares two periods by category with exact group differences', () => {
-    const result = registry.execute('compare_periods', {
+  it('compares two periods by category with exact group differences', async () => {
+    const result = await registry.execute('compare_periods', {
       periodA: { dateFrom: '2026-10-01', dateTo: '2026-10-31' },
       periodB: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
       groupBy: 'category'
@@ -123,8 +123,8 @@ describe('assistant tools', () => {
     expect(groceries?.differenceCents).toBe(assistantFixtureExpectations.groceryIncreaseCents)
   })
 
-  it('compares two periods by merchant', () => {
-    const result = registry.execute('compare_periods', {
+  it('compares two periods by merchant', async () => {
+    const result = await registry.execute('compare_periods', {
       periodA: { dateFrom: '2026-10-01', dateTo: '2026-10-31' },
       periodB: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
       groupBy: 'merchant'
@@ -136,8 +136,8 @@ describe('assistant tools', () => {
     expect(mart?.differenceCents).toBe(assistantFixtureExpectations.groceryIncreaseCents)
   })
 
-  it('queries transactions with classification enrichment', () => {
-    const result = registry.execute('query_transactions', {
+  it('queries transactions with classification enrichment', async () => {
+    const result = await registry.execute('query_transactions', {
       search: 'SYNTHETIC MART BARCELONA',
       limit: 10
     })
@@ -148,9 +148,9 @@ describe('assistant tools', () => {
     expect(items.filter((item) => item.merchantName === 'Synthetic Mart')).toHaveLength(6)
   })
 
-  it('returns full detail for a refund with its classification', () => {
+  it('returns full detail for a refund with its classification', async () => {
     const refundId = fixture.transactionIds['2026-11-12 SYNTHETIC MART BARCELONA']
-    const result = registry.execute('get_transaction_detail', { transactionId: refundId })
+    const result = await registry.execute('get_transaction_detail', { transactionId: refundId })
     const data = okData(result)
     const transaction = data.transaction as { amountCents: number; transactionType: string }
     expect(transaction.amountCents).toBe(assistantFixtureExpectations.refundCents)
@@ -163,8 +163,8 @@ describe('assistant tools', () => {
     expect(classification.categoryName).toBe('Food / Groceries')
   })
 
-  it('returns reconciliation links for a card settlement', () => {
-    const result = registry.execute('get_transaction_detail', {
+  it('returns reconciliation links for a card settlement', async () => {
+    const result = await registry.execute('get_transaction_detail', {
       transactionId: fixture.settlementTransactionId
     })
     const data = okData(result)
@@ -174,8 +174,8 @@ describe('assistant tools', () => {
     expect(links.every((link) => link.direction === 'outgoing')).toBe(true)
   })
 
-  it('resolves merchants by exact name, alias and unresolved intermediaries', () => {
-    const exact = registry.execute('resolve_merchant', { name: 'Synthetic Mart' })
+  it('resolves merchants by exact name, alias and unresolved intermediaries', async () => {
+    const exact = await registry.execute('resolve_merchant', { name: 'Synthetic Mart' })
     expect(okData(exact).status).toBe('matched')
 
     const aliases = new MerchantAliasRepository(fixture.database)
@@ -184,17 +184,17 @@ describe('assistant tools', () => {
       matchKind: 'starts_with',
       pattern: 'MART '
     })
-    const alias = registry.execute('resolve_merchant', { name: 'MART -85.50' })
+    const alias = await registry.execute('resolve_merchant', { name: 'MART -85.50' })
     expect(okData(alias).status).toBe('matched')
 
-    const unresolved = registry.execute('resolve_merchant', { name: 'NORDPAY CHECKOUT' })
+    const unresolved = await registry.execute('resolve_merchant', { name: 'NORDPAY CHECKOUT' })
     const unresolvedData = okData(unresolved)
     expect(unresolvedData.status).toBe('unresolved')
     expect(String(unresolvedData.note).length).toBeGreaterThan(0)
   })
 
-  it('lists recurring series and confirms the subscription', () => {
-    const listed = registry.execute('list_recurring_series', { status: 'confirmed' })
+  it('lists recurring series and confirms the subscription', async () => {
+    const listed = await registry.execute('list_recurring_series', { status: 'confirmed' })
     const listedData = okData(listed)
     const series = listedData.series as {
       seriesId: string
@@ -207,7 +207,7 @@ describe('assistant tools', () => {
     expect(streamly?.recurrenceType).toBe('subscription')
     expect(streamly?.typicalAmountCents).toBe(assistantFixtureExpectations.streamlyMonthlyCents)
 
-    const detail = registry.execute('get_recurring_series', {
+    const detail = await registry.execute('get_recurring_series', {
       seriesId: fixture.streamlySeriesId
     })
     const detailData = okData(detail)
@@ -216,8 +216,8 @@ describe('assistant tools', () => {
     expect(occurrences.every((occurrence) => occurrence.amountCents === -999)).toBe(true)
   })
 
-  it('ranks the largest transactions deterministically over the full committed set', () => {
-    const result = registry.execute('rank_transactions', {
+  it('ranks the largest transactions deterministically over the full committed set', async () => {
+    const result = await registry.execute('rank_transactions', {
       period: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
       limit: 5
     })
@@ -238,7 +238,7 @@ describe('assistant tools', () => {
     expect(items.some((item) => item.originalDescription === 'CARD SETTLEMENT')).toBe(false)
     expect(items.some((item) => item.originalDescription.includes('PENDING'))).toBe(false)
 
-    const october = registry.execute('rank_transactions', {
+    const october = await registry.execute('rank_transactions', {
       period: { dateFrom: '2026-10-01', dateTo: '2026-10-31' }
     })
     const octoberData = okData(october)
@@ -247,15 +247,15 @@ describe('assistant tools', () => {
     const octoberItems = octoberData.items as { spendingCents: number }[]
     expect(octoberItems[0].spendingCents).toBe(8550)
 
-    const empty = registry.execute('rank_transactions', {
+    const empty = await registry.execute('rank_transactions', {
       period: { dateFrom: '2024-01-01', dateTo: '2024-12-31' }
     })
     expect(empty.status === 'ok' && empty.empty).toBe(true)
     expect(okData(empty).rankedTotal).toBe(0)
   })
 
-  it('analyzes recurring expenses with annualization and duplicate ambiguity', () => {
-    const result = registry.execute('analyze_recurring_expenses', {})
+  it('analyzes recurring expenses with annualization and duplicate ambiguity', async () => {
+    const result = await registry.execute('analyze_recurring_expenses', {})
     const data = okData(result)
     const series = data.series as {
       seriesId: string
@@ -306,26 +306,26 @@ describe('assistant tools', () => {
     expect(description?.potentialDuplicates).toHaveLength(1)
     expect(description?.potentialDuplicates[0].seriesId).toBe(fixture.syntheliaMerchantSeriesId)
 
-    const single = registry.execute('analyze_recurring_expenses', {
+    const single = await registry.execute('analyze_recurring_expenses', {
       seriesId: fixture.streamlySeriesId
     })
     expect(okData(single).series).toHaveLength(1)
 
-    const candidates = registry.execute('list_recurring_series', { status: 'candidate' })
+    const candidates = await registry.execute('list_recurring_series', { status: 'candidate' })
     const candidateSeries = (okData(candidates).series as { seriesId: string }[])[0]
     expect(candidateSeries).toBeDefined()
-    const unconfirmed = registry.execute('analyze_recurring_expenses', {
+    const unconfirmed = await registry.execute('analyze_recurring_expenses', {
       seriesId: candidateSeries.seriesId
     })
     expect(unconfirmed.status === 'error' && unconfirmed.code).toBe('NOT_CONFIRMED')
-    const missing = registry.execute('analyze_recurring_expenses', {
+    const missing = await registry.execute('analyze_recurring_expenses', {
       seriesId: '11111111-1111-4111-8111-000000000098'
     })
     expect(missing.status === 'error' && missing.code).toBe('NOT_FOUND')
   })
 
-  it('reports period coverage for full, past and current months', () => {
-    const october = registry.execute('summarize_finances', {
+  it('reports period coverage for full, past and current months', async () => {
+    const october = await registry.execute('summarize_finances', {
       period: { dateFrom: '2026-10-01', dateTo: '2026-10-31' }
     })
     const octoberCoverage = okData(october).coverage as {
@@ -339,7 +339,7 @@ describe('assistant tools', () => {
     expect(octoberCoverage.dataThroughDate).toBe('2026-10-25')
 
     const today = localIsoDate(new Date())
-    const december = registry.execute('summarize_finances', {
+    const december = await registry.execute('summarize_finances', {
       period: { dateFrom: '2026-12-01', dateTo: '2026-12-31' }
     })
     const decemberCoverage = okData(december).coverage as {
@@ -351,7 +351,7 @@ describe('assistant tools', () => {
     expect(decemberCoverage.includesToday).toBe(today >= '2026-12-01' && today <= '2026-12-31')
     expect(decemberCoverage.dataThroughDate).toBe('2026-12-25')
 
-    const comparison = registry.execute('compare_periods', {
+    const comparison = await registry.execute('compare_periods', {
       periodA: { dateFrom: '2026-10-01', dateTo: '2026-10-31' },
       periodB: { dateFrom: '2026-11-01', dateTo: '2026-11-30' },
       groupBy: 'category'
@@ -365,26 +365,29 @@ describe('assistant tools', () => {
     )
   })
 
-  it('reports unknown tools and invalid arguments as structured errors', () => {
-    const unknown = registry.execute('no_such_tool', {})
+  it('reports unknown tools and invalid arguments as structured errors', async () => {
+    const unknown = await registry.execute('no_such_tool', {})
     expect(unknown.status === 'error' && unknown.code).toBe('UNKNOWN_TOOL')
 
-    const invalid = registry.execute('query_transactions', { limit: 999 })
+    const invalid = await registry.execute('query_transactions', { limit: 999 })
     expect(invalid.status === 'error' && invalid.code).toBe('INVALID_TOOL_ARGUMENTS')
 
-    const strict = registry.execute('query_transactions', { search: 'MART', unexpected: true })
+    const strict = await registry.execute('query_transactions', {
+      search: 'MART',
+      unexpected: true
+    })
     expect(strict.status === 'error' && strict.code).toBe('INVALID_TOOL_ARGUMENTS')
   })
 
-  it('flags empty results so the session can bound unproductive searching', () => {
-    const emptyYear = registry.execute('summarize_finances', {
+  it('flags empty results so the session can bound unproductive searching', async () => {
+    const emptyYear = await registry.execute('summarize_finances', {
       period: { dateFrom: '2024-01-01', dateTo: '2024-12-31' }
     })
     expect(emptyYear.status).toBe('ok')
     expect(emptyYear.status === 'ok' && emptyYear.empty).toBe(true)
-    const latest = registry.execute('summarize_finances', {})
+    const latest = await registry.execute('summarize_finances', {})
     expect(latest.status === 'ok' && latest.empty).toBe(false)
-    const noMatch = registry.execute('query_transactions', {
+    const noMatch = await registry.execute('query_transactions', {
       dateFrom: '2024-01-01',
       dateTo: '2024-12-31'
     })
@@ -392,17 +395,17 @@ describe('assistant tools', () => {
     expect(noMatch.status === 'ok' && noMatch.empty).toBe(true)
   })
 
-  it('normalizes JSON-encoded and bare-string period references at the boundary', () => {
-    const encoded = registry.execute('summarize_finances', {
+  it('normalizes JSON-encoded and bare-string period references at the boundary', async () => {
+    const encoded = await registry.execute('summarize_finances', {
       period: '{"dateFrom": "2026-12-01", "dateTo": "2026-12-31"}'
     })
     expect(encoded.status).toBe('ok')
     expect(okData(encoded).spendingCents).toBe(assistantFixtureExpectations.decemberSpendingCents)
 
-    const barePreset = registry.execute('summarize_finances', { period: 'previous_month' })
+    const barePreset = await registry.execute('summarize_finances', { period: 'previous_month' })
     expect(barePreset.status).toBe('ok')
 
-    const compared = registry.execute('compare_periods', {
+    const compared = await registry.execute('compare_periods', {
       periodA: '{"dateFrom": "2026-10-01", "dateTo": "2026-10-31"}',
       periodB: '{"dateFrom": "2026-11-01", "dateTo": "2026-11-30"}',
       groupBy: 'category'
@@ -413,7 +416,7 @@ describe('assistant tools', () => {
     const groceries = groups.find((group) => group.label.includes('Groceries'))
     expect(groceries?.differenceCents).toBe(assistantFixtureExpectations.groceryIncreaseCents)
 
-    const garbage = registry.execute('summarize_finances', { period: 'december-ish' })
+    const garbage = await registry.execute('summarize_finances', { period: 'december-ish' })
     expect(garbage.status).toBe('error')
     expect(garbage.status === 'error' && garbage.code).toBe('INVALID_TOOL_ARGUMENTS')
   })

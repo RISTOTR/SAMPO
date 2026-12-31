@@ -35,7 +35,9 @@ export type AssistantToolDefinition = {
   description: string
   parameters: Record<string, unknown>
   inputSchema: z.ZodType
-  execute: (args: unknown) => AssistantToolResult
+  // Synchronous for the deterministic financial tools; the AI-Core knowledge
+  // boundary returns a promise because it calls the local MCP service.
+  execute: (args: unknown) => AssistantToolResult | Promise<AssistantToolResult>
 }
 
 const periodPresetSchema = z.strictObject({
@@ -141,7 +143,14 @@ export class AssistantToolRegistry {
     }))
   }
 
-  execute(name: string, args: unknown): AssistantToolResult {
+  register(definition: AssistantToolDefinition): void {
+    if (this.definitions.some((candidate) => candidate.name === definition.name)) {
+      throw new Error('Duplicate tool: ' + definition.name)
+    }
+    this.definitions.push(definition)
+  }
+
+  execute(name: string, args: unknown): AssistantToolResult | Promise<AssistantToolResult> {
     const definition = this.definitions.find((candidate) => candidate.name === name)
     if (!definition) {
       return {

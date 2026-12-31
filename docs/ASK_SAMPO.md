@@ -11,6 +11,13 @@ database by default and can additionally run over the real Sampo database in an
 explicitly selected, read-only supervised mode. There is no renderer surface and
 no production activation yet.
 
+The latest milestone adds an optional, revocable AI-Core knowledge integration:
+when explicitly enabled, the assistant can combine authoritative Sampo records
+with AI-Core's historical knowledge (merchant identities, receipts, previous
+investigations, payment-intermediary relationships and missing documents)
+through AI-Core's existing MCP knowledge service. Knowledge explains Sampo
+records; it never changes them.
+
 ## Architecture
 
 The implementation lives in `src/main/assistant/` and stays inside the Electron
@@ -51,6 +58,23 @@ main-process responsibility model:
   authoritative expectations are derived from the existing dashboard, recurring
   and classification services at runtime; checks compare the model's answer
   against those deterministic calculations and report only generic failures.
+- `knowledge.ts` — the AI-Core knowledge boundary. It resolves trusted
+  application configuration from environment variables outside Git, verifies
+  the MCP tool contracts before exposing anything, and maps every outcome to a
+  named gap code (`KNOWLEDGE_NOT_CONFIGURED`, `KNOWLEDGE_SERVICE_UNAVAILABLE`,
+  `KNOWLEDGE_ACCESS_DENIED`, `KNOWLEDGE_CONTRACT_MISMATCH`). Access is
+  read-only, scoped to the configured personal-finance domains, revalidated
+  per request, and invalidated by a configuration-hash change. Results are
+  filtered to the configured domains; the boundary never touches AI-Core's
+  database or knowledge files directly.
+- `knowledge-client.ts` — a vendored copy of AI-Core's TypeScript MCP client
+  (`mcp/clients/knowledge_client.ts`), kept in-tree so Sampo stays
+  self-contained; it speaks the same stdio MCP protocol to
+  `<repo>/mcp/server.py`.
+- `knowledge-fixture.ts` — a synthetic knowledge store (evidence sources,
+  relationships, facts, discovery targets, investigations, missing documents,
+  and its own revocable permission grant) used by hermetic and live synthetic
+  knowledge evaluations without touching the real knowledge store.
 - `launcher.ts` / `live-evaluation.ts` / `real-evaluation.ts` — development entry
   points bundled by `scripts/assistant/launch.mjs`.
 
@@ -87,6 +111,35 @@ additive `resolvePeriodReference` and `comparePeriods`), transaction, link,
 merchant, alias, classification and recurring repositories. Categorization
 semantics, dashboard calculations and classification rules are unchanged; the
 dashboard additions are additive and its existing behavior is untouched.
+
+### Knowledge tool contracts (optional, read-only)
+
+These tools are registered only when the knowledge integration is explicitly
+enabled and its configuration and contracts verify. Every tool is read-only,
+returns untrusted knowledge content bounded by the configured personal-finance
+scope, and fails closed with a named gap code instead of falling back to any
+other source.
+
+| Tool                              | Input                                                                 | Returns                                                                           |
+| --------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `knowledge_search`                | core search terms, optional domain/type/date/amount filters and limit | personal-finance knowledge records with citations, filtered to configured domains |
+| `knowledge_get_fact`              | fact id                                                               | one fact with verification status, validity, domains and references               |
+| `knowledge_get_evidence`          | source id                                                             | one evidence source with bounded supporting text                                  |
+| `knowledge_lookup_entity`         | merchant/entity name, optional limit                                  | merchant, alias and intermediary candidates with their basis                      |
+| `knowledge_get_investigations`    | transaction reference or free text, optional limit                    | previous investigations; proposed links stay machine-proposed                     |
+| `knowledge_get_missing_documents` | optional search terms and limit                                       | known evidence gaps; not verified absence                                         |
+
+Semantic rules enforced by the knowledge boundary:
+
+- Several supporting documents for one purchase are never treated as multiple
+  expenses.
+- A payment intermediary never establishes the merchant identity behind it;
+  uncertain identities surface as evidence-backed alternatives or a targeted
+  clarification.
+- Confirmed relationships, machine proposals and unresolved ambiguity are
+  reported as distinct states.
+- Denied, empty or unavailable knowledge is missing evidence, not verified
+  absence.
 
 Semantic rules preserved by the tools:
 
@@ -138,8 +191,41 @@ Semantic rules preserved by the tools:
   observed payment amounts as unconfirmed rather than a service price increase,
   and treats inferred holiday or trip dates as candidates only, disclosing that
   recent transactions may not be imported yet.
+- The policy also states that knowledge tools explain Sampo records but never
+  change them; candidate links and knowledge gaps stay separate from verified
+  decisions; several supporting documents are not multiple expenses; an
+  intermediary never establishes merchant identity; and denied, empty or
+  unavailable knowledge is missing evidence rather than verified absence, with
+  at most one `knowledge_search` retry using fewer terms.
 - History keeps prior questions and answers across turns, so follow-up questions
   such as "And in November 2026?" stay grounded.
+
+## Knowledge permissions and boundaries
+
+The knowledge integration is off unless both environment variables are set, and
+fails closed on anything unexpected:
+
+- Trusted configuration lives outside Git: `SAMPO_AI_CORE_MCP_CONFIG` points to
+  `~/.ai-core/mcp/sampo.json` and `SAMPO_AI_CORE_REPO` points to the AI-Core
+  checkout. The caller identity ("sampo"), allowed operations
+  (`["search"]`) and allowed domains (`["personal-finance"]`) come from that
+  file, never from the repository or model input.
+- Access is governed by a dedicated, revocable permission grant in
+  `~/Personal-Knowledge/permissions/sampo.jsonl`
+  (`grant-sampo-dev-001`): personal-finance scope, search-only, expiring.
+  Revoking the grant denies every subsequent knowledge call.
+- The MCP server's tool list is contract-verified before any tool is exposed
+  (exact tool names, `additionalProperties: false`, required arguments and
+  field types); drift surfaces as `KNOWLEDGE_CONTRACT_MISMATCH` and the
+  integration stays closed.
+- Every request revalidates the grant and the configuration hash; a changed
+  configuration invalidates the integration with `KNOWLEDGE_ACCESS_DENIED`.
+  Results, entities and merchant targets are filtered to the configured
+  domains.
+- There is no direct access to AI-Core's database or knowledge files, no cloud
+  disclosure and no fallback: an unavailable service produces
+  `KNOWLEDGE_SERVICE_UNAVAILABLE` and the financial tools continue
+  unchanged.
 
 ## Development launcher
 
@@ -151,10 +237,29 @@ npm run assistant:evaluate                 # live evaluation suite against synth
 npm run assistant:evaluate:real            # live evaluation suite against the real database
 ```
 
-Options: `--real-data`, `--db <path>`, `--endpoint <url>` (default
+Options: `--real-data`, `--knowledge`, `--db <path>`, `--endpoint <url>` (default
 `http://127.0.0.1:11434`), `--model <name>` (default `qwen4:35b-a3b`),
 `--think` (enable model thinking output; off by default). Inside the REPL:
 `/reset`, `/quit`, `/exit`.
+
+Knowledge activation (all of it explicit):
+
+```bash
+# Interactive session with AI-Core knowledge, over the real database:
+SAMPO_AI_CORE_MCP_CONFIG=$HOME/.ai-core/mcp/sampo.json \
+SAMPO_AI_CORE_REPO=$HOME/Developer/AI-Core \
+  npm run ask:sampo -- --knowledge --real-data
+
+# Interactive session with AI-Core knowledge, over the synthetic fixture:
+SAMPO_AI_CORE_MCP_CONFIG=$HOME/.ai-core/mcp/sampo.json \
+SAMPO_AI_CORE_REPO=$HOME/Developer/AI-Core \
+  npm run ask:sampo -- --knowledge
+```
+
+Without `--knowledge` (or without both environment variables) the assistant
+behaves exactly as before: financial tools only, local inference only. A
+missing or broken knowledge configuration is disclosed as a named gap and the
+session continues without it; it never falls back to another source.
 
 Synthetic mode (the default) recreates a synthetic fixture database (default
 `$TMPDIR/sampo-assistant-fixture.sqlite3`), verifies the local model route, and
@@ -174,7 +279,8 @@ native module must match the running Node version; if it does not, run
 
 ## Evaluation
 
-Hermetic tests (`src/main/tests/assistant.test.ts`, 41 tests) cover:
+Hermetic tests (`src/main/tests/assistant.test.ts`, 41 tests, plus
+`src/main/tests/assistant-knowledge.test.ts`, 22 tests) cover:
 
 - deterministic tool totals against hand-computed fixture expectations;
 - period comparison by category and merchant with exact differences;
@@ -198,6 +304,13 @@ Hermetic tests (`src/main/tests/assistant.test.ts`, 41 tests) cover:
 - provider route verification: local `safetensors`/MLX and local `gguf` models
   are accepted, while remote model metadata (`remote_host`/`remote_model`),
   unsupported formats and missing local model metadata are rejected.
+- knowledge settings resolution (unconfigured, partial, malformed and valid
+  configurations), MCP contract verification with four drift rejections,
+  envelope and error mapping, transport failure handling, out-of-scope domain
+  refusal without a gateway call, single-domain injection, configuration-hash
+  invalidation and domain filtering that keeps multi-domain records intact;
+  registry registration of the six knowledge tools and session flows for
+  knowledge results with citations, denial reporting and the protocol constant.
 
 The live evaluation (`live-evaluation.ts`) runs fifteen synthetic conversations
 (16 prompts) against local Ollama and checks actual answer correctness,
@@ -243,13 +356,39 @@ month), with aggregate output only. Answers are checked against the deterministi
 output reports only aggregate results: prompt and answer text, tool arguments
 and financial records are never printed or persisted.
 
+The AI-Core knowledge milestone extended both live suites. The synthetic
+evaluation gained six knowledge conversations (seven prompts) run against a
+synthetic knowledge fixture with its own revocable grant — the real knowledge
+store is never touched — covering merchant identity, one purchase supported by
+two documents, missing documents, previous investigations, a grounded
+two-turn follow-up, and permission revocation (which must surface as
+`KNOWLEDGE_ACCESS_DENIED`). The most recent synthetic run passed 23 of 23
+prompts (average 9 seconds per prompt).
+
+The real-data evaluation gained five knowledge conversations (six prompts) run
+against the real trusted configuration with eligible real records:
+merchant identification, receipt retrieval, missing documents, previous
+investigations and a two-turn follow-up. The most recent real-data run
+reported 20 passed, 0 failed and 3 honest skips (no refunds, no unidentified
+merchant, no gap month), with aggregate output only. Most knowledge answers
+are legitimately `PARTIAL`: the real personal-finance knowledge currently
+holds evidence sources and missing-document records but no facts or entities
+yet, so gaps are expected rather than failures.
+
 ## Limitations and boundaries
 
 - Synthetic data is the default. The real database is accessed only through the
   explicitly selected read-only supervised mode.
 - No renderer integration, no IPC surface, no production activation.
-- No AI-Core MCP knowledge integration yet; the module boundary keeps room for it.
 - No cross-application communication with Tapio.
+- Knowledge access is search-only and read-only; there are no
+  knowledge-writing tools, no Gmail collection and no cross-application
+  transaction queries.
+- The real personal-finance knowledge currently contains evidence sources and
+  missing-document records but no confirmed facts or entities yet, so
+  merchant-identity answers may legitimately be partial. Service-unavailable
+  and revocation handling is covered hermetically; live revocation of the real
+  grant was not performed during this milestone.
 - Own-account transfer detection remains incomplete and is reported as such.
 - Potential recurring-duplicate detection is heuristic (normalized name equality
   or containment at equal cadence); it presents ambiguity and never merges.
@@ -274,3 +413,11 @@ functionality are preserved. Future requirements —
 cross-application queries, combined Spanish and Finnish accounts, shared trip
 groupings, persistent confirmations and public internet research with local
 calculations — remain unimplemented by design.
+
+The AI-Core knowledge integration milestone adds the optional knowledge
+boundary described above: a dedicated revocable grant, contract-verified
+read-only MCP tools scoped to personal finance, and evaluation coverage for
+merchant identity, receipts, investigations, missing documents, follow-ups and
+revocation. Sampo remains responsible for all transaction records,
+classifications and deterministic calculations; knowledge content explains but
+never changes them.
