@@ -1,4 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import AskView from '../views/AskView.vue'
 import DashboardView from '../views/DashboardView.vue'
 import ImportsView from '../views/ImportsView.vue'
 import OverviewView from '../views/OverviewView.vue'
@@ -10,6 +11,7 @@ export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', name: 'dashboard', component: DashboardView },
+    { path: '/ask', name: 'ask', component: AskView },
     { path: '/overview', name: 'overview', component: OverviewView },
     { path: '/imports', name: 'imports', component: ImportsView },
     { path: '/transactions', name: 'transactions', component: TransactionsView },

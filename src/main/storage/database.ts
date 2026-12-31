@@ -40,7 +40,6 @@ export function createDatabase(options: CreateDatabaseOptions): SampoDatabase {
     if (options.useWal ?? options.path !== ':memory:') {
       connection.pragma('journal_mode = WAL')
     }
-
     runMigrations(connection)
 
     return {

@@ -17,3 +17,9 @@ export class LocalProviderError extends SampoError {
     super(message, 'LOCAL_PROVIDER_ERROR')
   }
 }
+
+export class AssistantBusyError extends SampoError {
+  constructor() {
+    super('Another Ask Sampo question is still being answered.', 'ASSISTANT_BUSY')
+  }
+}

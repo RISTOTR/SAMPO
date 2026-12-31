@@ -8,8 +8,11 @@ letting a model perform authoritative financial calculations.
 This milestone ships the assistant core, a local inference boundary and a
 reproducible development launcher. The launcher runs over a synthetic fixture
 database by default and can additionally run over the real Sampo database in an
-explicitly selected, read-only supervised mode. There is no renderer surface and
-no production activation yet.
+explicitly selected, read-only supervised mode. The most recent milestone adds
+the graphical Ask Sampo interface: an "Ask Sampo" view in the existing
+application navigation, backed by the same assistant core, deterministic
+tools, local Ollama adapter and knowledge boundary through narrow, typed IPC
+contracts.
 
 The latest milestone adds an optional, revocable AI-Core knowledge integration:
 when explicitly enabled, the assistant can combine authoritative Sampo records
@@ -227,6 +230,54 @@ fails closed on anything unexpected:
   `KNOWLEDGE_SERVICE_UNAVAILABLE` and the financial tools continue
   unchanged.
 
+## Integrated Ask interface
+
+The application now contains an "Ask Sampo" navigation entry that opens a
+conversational view over the same assistant core used by the development
+launcher. The rest of the application is unchanged.
+
+- Main process: `src/main/assistant/assistant-service.ts` owns the assistant
+  lifecycle (`AssistantService`). It lazily verifies the local model route,
+  reports local model and AI-Core knowledge availability, enforces a single
+  in-flight question per session, validates the question with Zod, and
+  supports cancellation and reset. Privileged operations stay in the main
+  process; the renderer never touches the database, the model or the
+  knowledge service directly.
+- IPC: four narrow channels (`sampo:assistant:status`,
+  `sampo:assistant:ask`, `sampo:assistant:cancel`,
+  `sampo:assistant:reset`) with shared Zod-validated DTOs in
+  `src/shared/dtos.ts`. The preload exposes only `status`, `ask`, `cancel`
+  and `reset`; there is no write or execute surface. Answers, citations and
+  their navigation targets are typed DTOs, not free-form strings.
+- Renderer: `src/renderer/src/views/AskView.vue` with a small in-memory
+  Pinia store (`src/renderer/src/stores/assistant.ts`). Nothing is persisted
+  and no conversation content is logged.
+
+Interface behaviour:
+
+- A compact status strip shows local model availability and AI-Core
+  knowledge status; unavailable services are named without cluttering the
+  view.
+- Conversations show user and assistant turns, the outcome badge
+  (ANSWERED / PARTIAL / ALTERNATIVES / CLARIFICATION), a cancellation badge
+  when relevant, round and tool-call counts, clarification questions, gaps,
+  and evidence citations. Citations with a supported target offer a button
+  that navigates to the filtered Transactions or Recurring view.
+- While a question is in flight, a "Thinking… Ns" status with a Cancel
+  button is shown; "New conversation" clears the conversation and the
+  assistant session context.
+- Model output is rendered as plain text with `pre-wrap`; there is no HTML
+  rendering, so instructions embedded in retrieved documents or model output
+  are displayed, never executed.
+- The assistant remains read-only: the view cannot change financial
+  records, write knowledge or fall back to a cloud provider.
+
+To try it, run `npm run dev` (against the usual development database
+selection) and open the "Ask Sampo" navigation entry. The interface uses the
+same environment as the application; enabling AI-Core knowledge in the GUI
+follows the same explicit configuration as the launcher
+(`SAMPO_AI_CORE_MCP_CONFIG` and `SAMPO_AI_CORE_REPO`).
+
 ## Development launcher
 
 ```bash
@@ -421,3 +472,11 @@ merchant identity, receipts, investigations, missing documents, follow-ups and
 revocation. Sampo remains responsible for all transaction records,
 classifications and deterministic calculations; knowledge content explains but
 never changes them.
+
+The integrated Ask interface milestone adds the graphical Ask Sampo view
+described above: shared IPC channels and DTOs, an `AssistantService` in the
+main process, a typed preload surface and a read-only conversational view in
+the existing navigation, with cancellation, status disclosure, evidence
+citation navigation and safe plain-text rendering. It reuses the existing
+assistant core unchanged and leaves all other application behaviour,
+dashboard calculations and categorization rules untouched.

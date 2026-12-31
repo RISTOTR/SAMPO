@@ -8,6 +8,7 @@ import type { SampoApi } from '../../../shared/app-info'
 import type { AiClassificationProvider } from '../../../main/ai/provider'
 import { IPC_CHANNELS } from '../../../shared/ipc'
 import { registerApplicationIpcHandlers } from '../../../main/ipc-handlers'
+import { AssistantService } from '../../../main/assistant/assistant-service'
 import { createDatabase, type SampoDatabase } from '../../../main/storage/database'
 import { ApplicationWorkflow } from '../../../main/workflows/application-workflow'
 import { AccountRepository } from '../../../main/storage/accounts'
@@ -127,7 +128,7 @@ async function setup(): Promise<{
       transactionType: 'expense' as const
     }))
   })
-  registerApplicationIpcHandlers(workflow, () => true)
+  registerApplicationIpcHandlers(workflow, new AssistantService({ database: db }), () => true)
   bridge.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
     // Model Electron's structured-clone boundary. This intentionally rejects Proxy payloads.
     const wireArgs = structuredClone(args)

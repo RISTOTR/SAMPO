@@ -17,6 +17,8 @@ import {
   AiSuggestionNotFoundError,
   InvalidAiSuggestionAcceptanceError
 } from '../ai/errors'
+import { AssistantBusyError } from '../assistant/errors'
+import { z } from 'zod'
 import {
   ActiveReconciliationError,
   DuplicateImportError,
@@ -191,6 +193,17 @@ export function toOperationError(error: unknown): OperationErrorDto {
 
   if (error instanceof SampoError && error.code === 'ACCOUNT_IN_USE') {
     return { code: 'account_in_use', message: 'This account has imports or transactions.' }
+  }
+
+  if (error instanceof AssistantBusyError) {
+    return {
+      code: 'assistant_busy',
+      message: 'Another question is still being answered. Cancel it or wait for it to finish.'
+    }
+  }
+
+  if (error instanceof z.ZodError) {
+    return { code: 'validation_error', message: 'The request was not valid.' }
   }
 
   if (error instanceof SampoError) {

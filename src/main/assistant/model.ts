@@ -24,5 +24,9 @@ export type ModelTurn =
 export type AgentModel = {
   readonly provider: 'local'
   readonly modelName: string
-  generate(messages: ModelMessage[], tools: ModelToolSpec[]): Promise<ModelTurn>
+  generate(
+    messages: ModelMessage[],
+    tools: ModelToolSpec[],
+    signal?: AbortSignal
+  ): Promise<ModelTurn>
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { AssistantCitationNavigationDto } from '../../shared/dtos'
 import { buildPeriodContext, type PeriodContext } from './periods'
 import type { AgentModel, ModelMessage, ModelToolSpec, ModelTurn } from './model'
 import type { AssistantToolRegistry } from './tools'
@@ -10,6 +11,7 @@ export type AssistantOutcome = (typeof assistantOutcomes)[number]
 export type AssistantCitation = {
   handle: string
   tool: string
+  navigation?: AssistantCitationNavigationDto
 }
 
 export type AssistantAnswer = {
@@ -21,7 +23,47 @@ export type AssistantAnswer = {
   rounds: number
   toolCallCount: number
   finished: boolean
+  cancelled?: boolean
   error?: string
+}
+
+// Deterministic navigation hints derived from cited tool results. They point
+// the user to the existing transaction or recurring views; they are computed
+// from tool data, never from model output.
+export function citationNavigation(
+  tool: string,
+  data: unknown
+): AssistantCitationNavigationDto | undefined {
+  if (typeof data !== 'object' || data === null) return undefined
+  const record = data as Record<string, unknown>
+  if (tool === 'get_transaction_detail') {
+    const transaction = record.transaction
+    if (typeof transaction === 'object' && transaction !== null) {
+      const date = (transaction as Record<string, unknown>).transactionDate
+      if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return { kind: 'transactions', query: { dateFrom: date, dateTo: date } }
+      }
+    }
+    return undefined
+  }
+  if (tool === 'resolve_merchant') {
+    if (record.status !== 'matched') return undefined
+    const matches = record.matches
+    if (!Array.isArray(matches) || matches.length !== 1) return undefined
+    const merchantId = (matches[0] as Record<string, unknown>).merchantId
+    if (typeof merchantId === 'string' && merchantId.length > 0) {
+      return { kind: 'transactions', query: { merchantId } }
+    }
+    return undefined
+  }
+  if (
+    tool === 'get_recurring_series' ||
+    tool === 'list_recurring_series' ||
+    tool === 'analyze_recurring_expenses'
+  ) {
+    return { kind: 'recurring' }
+  }
+  return undefined
 }
 
 export type AssistantSessionOptions = {
@@ -151,13 +193,17 @@ export class AssistantSession {
     this.history.length = 0
   }
 
-  async ask(question: string): Promise<AssistantAnswer> {
+  async ask(question: string, options: { signal?: AbortSignal } = {}): Promise<AssistantAnswer> {
+    const signal = options.signal
     const messages: ModelMessage[] = [
       { role: 'system', content: this.systemPolicy },
       ...this.history,
       { role: 'user', content: question }
     ]
-    const issuedHandles = new Map<string, string>()
+    const issuedHandles = new Map<
+      string,
+      { tool: string; navigation?: AssistantCitationNavigationDto }
+    >()
     const toolFailures = new Map<string, number>()
     const seenCalls = new Map<string, number>()
     let emptyStreak = 0
@@ -169,11 +215,21 @@ export class AssistantSession {
     let pressured = false
 
     while (rounds < this.maxRounds) {
+      if (signal?.aborted) {
+        return this.cancelledResult(question, rounds, toolCallCount)
+      }
       rounds += 1
       let turn: ModelTurn
       try {
-        turn = await this.model.generate(messages, [...this.registry.specs(), finishToolSpec])
+        turn = await this.model.generate(
+          messages,
+          [...this.registry.specs(), finishToolSpec],
+          signal
+        )
       } catch (error) {
+        if (signal?.aborted) {
+          return this.cancelledResult(question, rounds - 1, toolCallCount)
+        }
         if (!providerErrorRetried) {
           providerErrorRetried = true
           rounds -= 1
@@ -226,8 +282,14 @@ export class AssistantSession {
         )
       }
 
+      if (signal?.aborted) {
+        return this.cancelledResult(question, rounds, toolCallCount)
+      }
       messages.push({ role: 'assistant', content: '', toolCalls: turn.calls })
       for (const call of turn.calls) {
+        if (signal?.aborted) {
+          return this.cancelledResult(question, rounds, toolCallCount)
+        }
         if (call.name === finishToolName) {
           const validated = this.validateFinish(call.arguments, issuedHandles)
           if (validated.ok) {
@@ -315,7 +377,8 @@ export class AssistantSession {
           empty: result.empty === true
         })
         const handle = 'T' + String(issuedHandles.size + 1)
-        issuedHandles.set(handle, call.name)
+        const navigation = citationNavigation(call.name, result.data)
+        issuedHandles.set(handle, { tool: call.name, navigation })
         const payload = JSON.stringify({ handle, status: 'ok', result: result.data })
         messages.push({
           role: 'tool',
@@ -373,7 +436,7 @@ export class AssistantSession {
 
   private validateFinish(
     args: unknown,
-    issuedHandles: Map<string, string>
+    issuedHandles: Map<string, { tool: string; navigation?: AssistantCitationNavigationDto }>
   ):
     | { ok: true; answer: Omit<AssistantAnswer, 'rounds' | 'toolCallCount' | 'finished'> }
     | { ok: false; message: string } {
@@ -418,11 +481,39 @@ export class AssistantSession {
       answer: {
         outcome: input.outcome,
         answer: input.answer,
-        citations: handles.map((handle) => ({ handle, tool: issuedHandles.get(handle) ?? '' })),
+        citations: handles.map((handle) => {
+          const issued = issuedHandles.get(handle)
+          const citation: AssistantCitation = {
+            handle,
+            tool: issued?.tool ?? ''
+          }
+          if (issued?.navigation) citation.navigation = issued.navigation
+          return citation
+        }),
         gaps: input.gaps,
         clarificationQuestion: input.clarificationQuestion
       }
     }
+  }
+
+  private cancelledResult(
+    question: string,
+    rounds: number,
+    toolCallCount: number
+  ): AssistantAnswer {
+    return this.conclude(
+      question,
+      {
+        outcome: 'PARTIAL',
+        answer: 'I stopped this request because it was cancelled.',
+        citations: [],
+        gaps: ['the request was cancelled'],
+        cancelled: true
+      },
+      rounds,
+      toolCallCount,
+      false
+    )
   }
 
   private conclude(

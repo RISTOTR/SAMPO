@@ -135,27 +135,36 @@ export class OllamaAssistantModel implements AgentModel {
     }
   }
 
-  async generate(messages: ModelMessage[], tools: ModelToolSpec[]): Promise<ModelTurn> {
-    const response = (await this.requestJson('POST', '/api/chat', {
-      model: this.modelName,
-      messages: messages.map(mapModelMessage),
-      tools: tools.map((tool) => ({
-        type: 'function',
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parameters
+  async generate(
+    messages: ModelMessage[],
+    tools: ModelToolSpec[],
+    signal?: AbortSignal
+  ): Promise<ModelTurn> {
+    const response = (await this.requestJson(
+      'POST',
+      '/api/chat',
+      {
+        model: this.modelName,
+        messages: messages.map(mapModelMessage),
+        tools: tools.map((tool) => ({
+          type: 'function',
+          function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters
+          }
+        })),
+        stream: false,
+        think: this.think,
+        keep_alive: this.keepAlive,
+        options: {
+          temperature: this.temperature,
+          num_ctx: this.numCtx,
+          num_predict: this.numPredict
         }
-      })),
-      stream: false,
-      think: this.think,
-      keep_alive: this.keepAlive,
-      options: {
-        temperature: this.temperature,
-        num_ctx: this.numCtx,
-        num_predict: this.numPredict
-      }
-    })) as OllamaChatResponse
+      },
+      signal
+    )) as OllamaChatResponse
     const message = response.message
     if (!message) {
       throw new LocalProviderError('Ollama returned an empty response')
@@ -174,17 +183,26 @@ export class OllamaAssistantModel implements AgentModel {
     return { kind: 'message', text: String(message.content ?? '') }
   }
 
-  private async requestJson(method: 'GET' | 'POST', path: string, body: unknown): Promise<unknown> {
+  private async requestJson(
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown,
+    signal?: AbortSignal
+  ): Promise<unknown> {
     if (this.transport) {
       return this.transport(method, path, body)
     }
+    // The request deadline and an optional caller cancellation both bound the
+    // request; either one aborts it.
+    const timeout = AbortSignal.timeout(this.requestTimeoutMs)
+    const requestSignal = signal ? AbortSignal.any([timeout, signal]) : timeout
     let response: Response
     try {
       response = await fetch(this.endpoint + path, {
         method,
         headers: body === undefined ? {} : { 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.requestTimeoutMs)
+        signal: requestSignal
       })
     } catch (error) {
       throw new LocalProviderUnavailableError('Ollama request failed: ' + path, error)

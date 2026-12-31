@@ -137,6 +137,7 @@ export const operationErrorCodeDtoSchema = z.enum([
   'ai_web_lookup_failed',
   'secret_storage_unavailable',
   'secret_corrupted',
+  'assistant_busy',
   'database_error',
   'unexpected_error'
 ])
@@ -1045,3 +1046,65 @@ export const reviewAcceptMatchingInputDtoSchema = reviewMatchingInputDtoSchema.e
 })
 export type ReviewMatchingPreviewDto = z.infer<typeof reviewMatchingPreviewDtoSchema>
 export type ReviewAcceptMatchingInputDto = z.infer<typeof reviewAcceptMatchingInputDtoSchema>
+
+export const assistantOutcomeDtoSchema = z.enum([
+  'ANSWERED',
+  'PARTIAL',
+  'ALTERNATIVES',
+  'CLARIFICATION'
+])
+export const assistantCitationNavigationDtoSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('transactions'),
+    query: z.object({
+      dateFrom: isoDateDtoSchema.optional(),
+      dateTo: isoDateDtoSchema.optional(),
+      merchantId: uuidDtoSchema.optional()
+    })
+  }),
+  z.object({ kind: z.literal('recurring') })
+])
+export const assistantCitationDtoSchema = z.object({
+  handle: z.string().min(1).max(8),
+  tool: z.string().min(1),
+  navigation: assistantCitationNavigationDtoSchema.optional()
+})
+export const assistantAnswerDtoSchema = z.object({
+  outcome: assistantOutcomeDtoSchema,
+  answer: z.string(),
+  citations: z.array(assistantCitationDtoSchema),
+  gaps: z.array(z.string()),
+  clarificationQuestion: z.string().optional(),
+  rounds: z.number().int().min(0),
+  toolCallCount: z.number().int().min(0),
+  finished: z.boolean(),
+  cancelled: z.boolean().optional(),
+  error: z.string().optional()
+})
+export const assistantAskInputDtoSchema = z.object({
+  question: z.string().trim().min(1).max(2000)
+})
+export const assistantModelStatusDtoSchema = z.object({
+  available: z.boolean(),
+  modelName: z.string(),
+  reason: z.string().optional()
+})
+export const assistantKnowledgeStatusDtoSchema = z.object({
+  enabled: z.boolean(),
+  code: z.string().optional(),
+  domains: z.array(z.string()).optional(),
+  reason: z.string().optional()
+})
+export const assistantStatusDtoSchema = z.object({
+  model: assistantModelStatusDtoSchema,
+  knowledge: assistantKnowledgeStatusDtoSchema,
+  busy: z.boolean()
+})
+export type AssistantOutcomeDto = z.infer<typeof assistantOutcomeDtoSchema>
+export type AssistantCitationNavigationDto = z.infer<typeof assistantCitationNavigationDtoSchema>
+export type AssistantCitationDto = z.infer<typeof assistantCitationDtoSchema>
+export type AssistantAnswerDto = z.infer<typeof assistantAnswerDtoSchema>
+export type AssistantAskInputDto = z.input<typeof assistantAskInputDtoSchema>
+export type AssistantModelStatusDto = z.infer<typeof assistantModelStatusDtoSchema>
+export type AssistantKnowledgeStatusDto = z.infer<typeof assistantKnowledgeStatusDtoSchema>
+export type AssistantStatusDto = z.infer<typeof assistantStatusDtoSchema>

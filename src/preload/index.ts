@@ -116,6 +116,12 @@ const sampo: SampoApi = {
     delete: (input) => ipcRenderer.invoke(IPC_CHANNELS.recurringDelete, input),
     previewManual: (input) => ipcRenderer.invoke(IPC_CHANNELS.recurringPreviewManual, input),
     createManual: (input) => ipcRenderer.invoke(IPC_CHANNELS.recurringCreateManual, input)
+  },
+  assistant: {
+    status: () => ipcRenderer.invoke(IPC_CHANNELS.assistantStatus),
+    ask: (input) => ipcRenderer.invoke(IPC_CHANNELS.assistantAsk, input),
+    cancel: () => ipcRenderer.invoke(IPC_CHANNELS.assistantCancel),
+    reset: () => ipcRenderer.invoke(IPC_CHANNELS.assistantReset)
   }
 }
 

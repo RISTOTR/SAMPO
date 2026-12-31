@@ -4,11 +4,13 @@ import { IPC_CHANNELS } from '../shared/ipc'
 import type { ApiResult } from '../shared/dtos'
 import { ApplicationWorkflow } from './workflows/application-workflow'
 import { toOperationError } from './workflows/errors'
+import type { AssistantService } from './assistant/assistant-service'
 
 type TrustedSenderCheck = (event: IpcMainInvokeEvent) => boolean
 
 export function registerApplicationIpcHandlers(
   workflow: ApplicationWorkflow,
+  assistant: AssistantService,
   isTrustedSender: TrustedSenderCheck
 ): void {
   handle(IPC_CHANNELS.overviewGetStats, isTrustedSender, () => workflow.getOverviewStats())
@@ -186,6 +188,16 @@ export function registerApplicationIpcHandlers(
   handle(IPC_CHANNELS.recurringCreateManual, isTrustedSender, (input) =>
     workflow.createManualRecurringSeries(input)
   )
+  handle(IPC_CHANNELS.assistantStatus, isTrustedSender, () => assistant.status())
+  handle(IPC_CHANNELS.assistantAsk, isTrustedSender, (input) =>
+    assistant.ask((input as { question: string }).question)
+  )
+  handle(IPC_CHANNELS.assistantCancel, isTrustedSender, () => {
+    assistant.cancel()
+  })
+  handle(IPC_CHANNELS.assistantReset, isTrustedSender, () => {
+    assistant.reset()
+  })
 }
 
 function handle<T>(

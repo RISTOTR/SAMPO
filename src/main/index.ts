@@ -10,6 +10,7 @@ import { join } from 'path'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { registerApplicationIpcHandlers } from './ipc-handlers'
 import { FileSecretStore } from './ai/secret-store'
+import { AssistantService } from './assistant/assistant-service'
 import { formatErrorForDevelopment } from './domain/errors'
 import { createApplicationDatabase, type SampoDatabase } from './storage/database'
 import { ApplicationWorkflow } from './workflows/application-workflow'
@@ -17,6 +18,7 @@ import { NativeFileDialogAdapter } from './workflows/native-file-dialog'
 
 let sampoDatabase: SampoDatabase | undefined
 let workflow: ApplicationWorkflow | undefined
+let assistant: AssistantService | undefined
 
 function isTrustedSender(sender: WebContents): boolean {
   const senderUrl = sender.getURL()
@@ -102,7 +104,8 @@ app
       }
     })
 
-    registerApplicationIpcHandlers(workflow, isTrustedIpcSender)
+    assistant = new AssistantService({ database: sampoDatabase.connection })
+    registerApplicationIpcHandlers(workflow, assistant, isTrustedIpcSender)
 
     createWindow()
 
@@ -125,7 +128,9 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   workflow?.clearPreviewSessions()
+  void assistant?.dispose()
   workflow = undefined
+  assistant = undefined
   sampoDatabase?.close()
   sampoDatabase = undefined
 })

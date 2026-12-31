@@ -15,6 +15,9 @@ import type {
   AiSuggestionReviewDto,
   ApiResult,
   ApplyRuleInputDto,
+  AssistantAnswerDto,
+  AssistantAskInputDto,
+  AssistantStatusDto,
   BulkClassificationInputDto,
   BulkClassificationResultDto,
   CategorisationRuleDto,
@@ -198,5 +201,11 @@ export type SampoApi = {
     createManual: (
       input: CreateManualRecurringInputDto
     ) => Promise<ApiResult<RecurringSeriesDetailDto>>
+  }
+  assistant: {
+    status: () => Promise<ApiResult<AssistantStatusDto>>
+    ask: (input: AssistantAskInputDto) => Promise<ApiResult<AssistantAnswerDto>>
+    cancel: () => Promise<ApiResult<void>>
+    reset: () => Promise<ApiResult<void>>
   }
 }

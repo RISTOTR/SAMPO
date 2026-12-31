@@ -12,6 +12,7 @@ const route = useRoute()
 
 const navigationItems = [
   { path: '/', label: 'Dashboard', icon: '▦' },
+  { path: '/ask', label: 'Ask Sampo', icon: '✳' },
   { path: '/transactions', label: 'Transactions', icon: '⇄' },
   { path: '/recurring', label: 'Recurring', icon: '↻' },
   { path: '/imports', label: 'Imports', icon: '⇩' },

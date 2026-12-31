@@ -66,5 +66,9 @@ export const IPC_CHANNELS = {
   recurringUpdate: 'sampo:recurring:update',
   recurringDelete: 'sampo:recurring:delete',
   recurringPreviewManual: 'sampo:recurring:preview-manual',
-  recurringCreateManual: 'sampo:recurring:create-manual'
+  recurringCreateManual: 'sampo:recurring:create-manual',
+  assistantStatus: 'sampo:assistant:status',
+  assistantAsk: 'sampo:assistant:ask',
+  assistantCancel: 'sampo:assistant:cancel',
+  assistantReset: 'sampo:assistant:reset'
 } as const

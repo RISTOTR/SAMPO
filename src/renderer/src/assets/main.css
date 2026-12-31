@@ -1377,3 +1377,137 @@ td .button-row button {
     grid-column: auto;
   }
 }
+
+/* Ask Sampo view */
+.ask-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ask-muted {
+  color: var(--muted);
+}
+
+.ask-status-strip {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 420px;
+}
+
+.ask-status-item {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.ask-status-bad {
+  color: var(--error-text);
+}
+
+.ask-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ask-examples {
+  flex-wrap: wrap;
+}
+
+.ask-conversation {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ask-message {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.ask-message-role {
+  flex: 0 0 88px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.ask-message-body {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.ask-message-user .ask-message-body {
+  background: var(--header);
+}
+
+.ask-message-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-message-meta {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.ask-clarification {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--warning);
+  color: var(--warning-text);
+}
+
+.ask-gaps ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.ask-citations ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ask-citation {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.ask-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ask-composer textarea {
+  width: 100%;
+  resize: vertical;
+}
