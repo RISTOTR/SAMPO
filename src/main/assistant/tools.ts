@@ -832,7 +832,13 @@ export class AssistantToolRegistry {
         }
         const duplicatesBySeries = new Map<
           string,
-          { seriesId: string; displayName: string; basis: string }[]
+          {
+            seriesId: string
+            displayName: string
+            basis: string
+            amountRangeCents: { minCents: number; maxCents: number }
+            amountsOverlap: boolean
+          }[]
         >()
         for (const left of confirmed) {
           for (const right of confirmed) {
@@ -846,11 +852,16 @@ export class AssistantToolRegistry {
                   ? 'name_containment'
                   : undefined
             if (!basis) continue
+            const amountsOverlap =
+              left.minAmountCents <= right.maxAmountCents &&
+              right.minAmountCents <= left.maxAmountCents
             const existing = duplicatesBySeries.get(left.id) ?? []
             existing.push({
               seriesId: right.id,
               displayName: right.canonicalDescription,
-              basis
+              basis,
+              amountRangeCents: { minCents: right.minAmountCents, maxCents: right.maxAmountCents },
+              amountsOverlap
             })
             duplicatesBySeries.set(left.id, existing)
           }
@@ -898,6 +909,7 @@ export class AssistantToolRegistry {
               'Annualized estimates assume the typical amount repeats at the cadence; irregular cadences cannot be annualized.',
               'Actual historical spend is the deterministic sum of recorded occurrences, not a projection.',
               'Duplicate detection is heuristic. Series that may be the same obligation under different names must be confirmed by the owner before being counted as independent expenses.',
+              'amountsOverlap compares the recorded amount ranges of the two series; non-overlapping ranges may indicate one subscription whose price changed over time rather than two separate subscriptions.',
               'Recurring series are never merged automatically.'
             ]
           }

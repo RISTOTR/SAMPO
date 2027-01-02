@@ -55,6 +55,24 @@ describe('Ask Sampo renderer contract', () => {
     expect(assistantStore).toContain('window.sampo.assistant.status')
   })
 
+  it('keeps the new-conversation control usable while a question is processing', () => {
+    const newConversationStart = askView.indexOf('New conversation')
+    const buttonStart = askView.lastIndexOf('<button', newConversationStart)
+    const buttonBlock = askView.slice(buttonStart, newConversationStart)
+    expect(buttonBlock).toContain('startNewConversation')
+    expect(buttonBlock).not.toContain('disabled')
+  })
+
+  it('invalidates in-flight answers when a conversation is reset', () => {
+    expect(assistantStore).toContain('let generation = 0')
+    expect(assistantStore).toContain('askedGeneration === generation')
+    // Reset cancels any in-flight question before clearing the conversation.
+    const resetStart = assistantStore.indexOf('async function reset()')
+    const resetBlock = assistantStore.slice(resetStart, resetStart + 400)
+    expect(resetBlock).toContain('generation += 1')
+    expect(resetBlock).toContain('window.sampo.assistant.cancel()')
+  })
+
   it('shows local model and AI-Core knowledge status', () => {
     expect(askView).toContain('Local model')
     expect(askView).toContain('AI-Core knowledge')

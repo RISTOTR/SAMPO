@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -35,10 +35,10 @@ class ScriptedModel implements AgentModel {
     signal?: AbortSignal
   ): Promise<ModelTurn> {
     this.recordedMessages.push(messages.map((message) => ({ ...message })))
-    if (this.gate) await this.gate
-    if (signal?.aborted) throw new Error('The request was aborted')
     const turn = this.turns[this.index]
     this.index += 1
+    if (this.gate) await this.gate
+    if (signal?.aborted) throw new Error('The request was aborted')
     if (turn === undefined) throw new Error('ScriptedModel ran out of scripted turns')
     if (turn instanceof Error) throw turn
     return turn
@@ -245,6 +245,35 @@ describe('assistant service', () => {
     expect(answer.finished).toBe(false)
     const afterStatus = await service.status()
     expect(afterStatus.busy).toBe(false)
+    await service.dispose()
+  })
+
+  it('stops an in-flight question when the conversation is reset', async () => {
+    const model = new ScriptedModel([
+      finishCall({ outcome: 'PARTIAL', answer: 'late answer', citations: [], gaps: ['g'] }),
+      finishCall({ outcome: 'PARTIAL', answer: 'Fresh answer.', citations: [], gaps: ['g'] })
+    ])
+    const gate = deferred()
+    model.gate = gate.promise
+    const service = new AssistantService({ database: fixture.database, createModel: () => model })
+
+    const pending = service.ask('A question that will be superseded')
+    // Wait until the model turn actually starts so the scripted index is
+    // deterministic; the reset then cancels the in-flight question.
+    await vi.waitFor(() => {
+      expect(model.recordedMessages.length).toBe(1)
+    })
+    service.reset()
+    gate.resolve()
+    const superseded = await pending
+
+    expect(superseded.cancelled).toBe(true)
+    const afterReset = await service.status()
+    expect(afterReset.busy).toBe(false)
+
+    const fresh = await service.ask('A new question after the reset')
+    expect(fresh.answer).toBe('Fresh answer.')
+    expect(fresh.finished).toBe(true)
     await service.dispose()
   })
 

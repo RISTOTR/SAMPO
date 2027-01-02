@@ -19,6 +19,9 @@ export const useAssistantStore = defineStore('assistant', () => {
   const loadingStatus = ref(false)
   const error = ref<string | null>(null)
   let nextId = 1
+  // Each reset invalidates any in-flight question so a late answer from a
+  // previous conversation can never appear in a new one.
+  let generation = 0
 
   async function loadStatus(): Promise<void> {
     loadingStatus.value = true
@@ -37,14 +40,17 @@ export const useAssistantStore = defineStore('assistant', () => {
     if (!trimmed || busy.value) return
     busy.value = true
     error.value = null
+    const askedGeneration = generation
     messages.value.push({ id: nextId++, role: 'user', text: trimmed })
     try {
       const answer = unwrapResult(await window.sampo.assistant.ask({ question: trimmed }))
-      messages.value.push({ id: nextId++, role: 'assistant', text: answer.answer, answer })
+      if (askedGeneration === generation) {
+        messages.value.push({ id: nextId++, role: 'assistant', text: answer.answer, answer })
+      }
     } catch (caught) {
-      error.value = errorMessage(caught)
+      if (askedGeneration === generation) error.value = errorMessage(caught)
     } finally {
-      busy.value = false
+      if (askedGeneration === generation) busy.value = false
     }
   }
 
@@ -58,9 +64,13 @@ export const useAssistantStore = defineStore('assistant', () => {
   }
 
   async function reset(): Promise<void> {
+    generation += 1
+    busy.value = false
     messages.value = []
     error.value = null
     try {
+      // Stopping the current conversation also stops any in-flight question.
+      await window.sampo.assistant.cancel()
       await window.sampo.assistant.reset()
     } catch (caught) {
       error.value = errorMessage(caught)

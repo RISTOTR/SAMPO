@@ -263,7 +263,12 @@ describe('assistant tools', () => {
       variableAmounts: boolean
       annualizedEstimateCents: number | null
       actualHistoricalSpendCents: number
-      potentialDuplicates: { seriesId: string; basis: string }[]
+      potentialDuplicates: {
+        seriesId: string
+        basis: string
+        amountRangeCents: { minCents: number; maxCents: number }
+        amountsOverlap: boolean
+      }[]
     }[]
     expect(series).toHaveLength(3)
 
@@ -291,6 +296,13 @@ describe('assistant tools', () => {
     expect(merchant?.potentialDuplicates).toHaveLength(1)
     expect(merchant?.potentialDuplicates[0].seriesId).toBe(fixture.syntheliaDescriptionSeriesId)
     expect(merchant?.potentialDuplicates[0].basis).toBe('same_normalized_name')
+    // The fixed 12.99 series and the variable 14.99-17.99 series do not
+    // overlap, which helps distinguish a price change from two subscriptions.
+    expect(merchant?.potentialDuplicates[0].amountsOverlap).toBe(false)
+    expect(merchant?.potentialDuplicates[0].amountRangeCents).toEqual({
+      minCents: 1499,
+      maxCents: 1799
+    })
 
     const description = series.find(
       (candidate) => candidate.seriesId === fixture.syntheliaDescriptionSeriesId

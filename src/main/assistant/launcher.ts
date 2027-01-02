@@ -235,10 +235,13 @@ async function attachKnowledgeBoundary(
 }
 
 async function runConversationLoop(session: AssistantSession): Promise<void> {
-  const readline = createInterface({ input: stdin, output: stdout })
+  const readline = createInterface({ input: stdin, output: stdout, prompt: 'ask sampo> ' })
   try {
-    for (;;) {
-      const line = (await readline.question('ask sampo> ')).trim()
+    // The async iterator drains every buffered line before the input stream
+    // closes, so piped scripts are fully processed and an interactive
+    // session still ends cleanly when stdin closes.
+    for await (const raw of readline) {
+      const line = raw.trim()
       if (!line) continue
       if (line === '/quit' || line === '/exit') break
       if (line === '/reset') {

@@ -167,6 +167,11 @@ Semantic rules preserved by the tools:
   Series that may be the same obligation under different names are presented as
   potential duplicates requiring owner confirmation; series are never merged
   automatically and duplicates are never counted as independent expenses.
+  Each potential duplicate carries the other series' recorded amount range and
+  whether the two ranges overlap, so a likely price change over time can be
+  distinguished from two separate subscriptions. Answers lead with the direct
+  answer and note the possible duplication as a caveat rather than making the
+  whole answer conditional on confirmation.
 
 ## Session behavior
 
@@ -264,8 +269,10 @@ Interface behaviour:
   and evidence citations. Citations with a supported target offer a button
   that navigates to the filtered Transactions or Recurring view.
 - While a question is in flight, a "Thinking… Ns" status with a Cancel
-  button is shown; "New conversation" clears the conversation and the
-  assistant session context.
+  button is shown. "New conversation" is always available: it stops any
+  in-flight question, clears the conversation and the assistant session
+  context, and a late answer from a superseded question can never appear in
+  a new conversation.
 - Model output is rendered as plain text with `pre-wrap`; there is no HTML
   rendering, so instructions embedded in retrieved documents or model output
   are displayed, never executed.
@@ -292,6 +299,9 @@ Options: `--real-data`, `--knowledge`, `--db <path>`, `--endpoint <url>` (defaul
 `http://127.0.0.1:11434`), `--model <name>` (default `qwen4:35b-a3b`),
 `--think` (enable model thinking output; off by default). Inside the REPL:
 `/reset`, `/quit`, `/exit`.
+
+The REPL also processes piped input (for example a script of questions on
+stdin) and ends cleanly when the input stream closes.
 
 Knowledge activation (all of it explicit):
 
@@ -480,3 +490,13 @@ the existing navigation, with cancellation, status disclosure, evidence
 citation navigation and safe plain-text rendering. It reuses the existing
 assistant core unchanged and leaves all other application behaviour,
 dashboard calculations and categorization rules untouched.
+
+A post-interface owner-testing round hardened the conversational surface:
+the launcher REPL processes piped input and ends cleanly on input-stream
+close; recurring duplicate analysis carries amount ranges and overlap so a
+price change can be distinguished from two subscriptions, and answers lead
+with the direct answer before noting possible duplication; and the
+"New conversation" control now works while a question is in flight,
+stopping the pending question so a superseded answer can never appear in a
+new conversation. Deterministic financial calculations, dashboard behaviour
+and categorization rules are unchanged.

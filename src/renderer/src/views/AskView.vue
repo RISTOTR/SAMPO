@@ -240,12 +240,7 @@ async function openCitation(citation: AssistantCitationDto): Promise<void> {
       ></textarea>
       <div class="button-row">
         <button type="submit" :disabled="!canSend">Send</button>
-        <button
-          type="button"
-          class="secondary-button"
-          :disabled="assistant.busy"
-          @click="startNewConversation"
-        >
+        <button type="button" class="secondary-button" @click="startNewConversation">
           New conversation
         </button>
       </div>

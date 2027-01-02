@@ -87,6 +87,8 @@ export class AssistantService {
   }
 
   reset(): void {
+    // Starting a new conversation stops any in-flight question first.
+    this.cancel()
     this.session?.reset()
   }
 
